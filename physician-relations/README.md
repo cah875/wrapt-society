@@ -202,3 +202,11 @@ Home opens with a banner (greeting, what is waiting on the team today, Add and F
 ## Information markers
 
 A small circled *i* sits beside the main labels on tiles and column headings. Hovering, tabbing to it or tapping it shows how that number is worked out. The explanations live in one list, `TIPS`, in `index.html`: each entry is a pattern that matches the label, a title and the text. Add a line there to explain another label; nothing else needs changing.
+
+## Excel exports for a clinic
+
+- **Export to Excel** in any **Codes** window (a provider at a clinic, an attending's facility charges, or a location on the billing report) writes that selection: the codes, units by quarter and by month, and totals by quarter and by month.
+- **Export all codes to Excel** on a clinic's Provider Impact tab does the same for every provider at the clinic together.
+- **Export clinic to Excel** (top right of a clinic page, and on the Provider Impact tab) writes the whole clinic: a summary against budget and last year, every measure by quarter, quarter over quarter, year over year, by month, the full statement with its GL lines, then providers, providers by quarter and month, codes, codes by quarter and month, codes by provider, visit levels, what the providers ordered at the hospital, and procedures that followed a visit.
+
+Changes are only worked out between whole periods. A billing quarter is compared when all three of its months are loaded, and a month when its own RVU report was loaded and ran to month end; otherwise the change is left blank. Statement quarters come from the operating statement, so last year's four quarters are always there. Billing year-over-year columns appear once the same months of the earlier year have been uploaded. Workbooks are built in the browser and hold counts and dollars only.

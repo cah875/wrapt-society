@@ -4512,7 +4512,7 @@ function viewFinancials(code) {
   code = code ? decodeURIComponent(code) : '';
   const rec = code ? finDept(code) : null;
   if (code && !rec) return finHead('Clinic financials', '', 'clinics', actions) + `<div class="card empty">That department is not in the loaded statements. <a href="#/reports/clinics">Back to all departments</a></div>`;
-  return rec ? viewFinDept(rec, actions) : viewFinOverview(recs, actions);
+  return rec ? viewFinDept(rec, `<button class="btn" data-act="fin-xlsx">${ico('i-download')}Export clinic to Excel</button>` + actions) : viewFinOverview(recs, actions);
 }
 function finDeptSelectHTML(current) {
   const recs = finRecords().slice().sort((a, b) => a.group.localeCompare(b.group) || a.label.localeCompare(b.label));
@@ -5773,6 +5773,7 @@ function chgDeptSectionHTML(rec) {
         <div class="kpi"><div class="label">Charges</div><div class="value" style="font-size:22px">${finShort(s.ch)}</div><span class="small">${finShort(s.pay)} paid so far</span></div>
       </div>
       ${chgCodingNoteHTML(s)}
+      <div class="no-print" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 12px"><button class="btn" data-act="fin-xlsx">${ico('i-download')}Export this clinic to Excel</button><button class="btn" data-act="cpt-xlsx-dept" data-dept="${esc(rec.code)}">${ico('i-download')}Export all codes to Excel</button><span class="small muted">The clinic export has the statement, quarter and year comparisons, providers and codes. Each provider's <b>Codes</b> window has its own export.</span></div>
       ${chgProviderTableHTML(recs, { limit: 15, dept: rec.code })}
       ${fs.ch ? `<p class="small" style="margin:10px 0 0"><b>${finShort(fs.ch)}</b> of hospital facility charges on ${volInt(fs.enc)} cases were also billed at this location (room time, supplies and technical fees, not tied to a clinician's work). <a href="#/reports/billing" data-act="bl-goto" data-view="fac" data-loc="${esc(locs.length === 1 ? locs[0] : '')}">See them by attending provider</a>.</p>` : ''}
       <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Codes billed at ${esc(rec.label)}</summary>${chgCPTTableHTML(s.cpt, meta.descs || {}, 40)}</details>
@@ -5810,7 +5811,206 @@ function openCPTModal(prov, loc, dept, o) {
   const s = chgSum(recs), meta = chgMeta() || {}, months = [...new Set(recs.map((r) => r.period))].sort();
   const where = dept ? (finDept(dept) || {}).label || '' : (loc || f.loc || '');
   const title = o.fac ? `${chgAttDisplay(o.att) || 'Attending not recorded'}${where ? ' · ' + where : ''}: hospital facility charges` : `${p || 'All providers'}${where ? ' · ' + where : ''}: codes billed`;
-  openModal({ title, wide: true, body: `<p class="small muted" style="margin:0 0 10px">${months.length ? (months.length === 1 ? fmtMonth(months[0]) : `${fmtMonth(months[0])} to ${fmtMonth(months[months.length - 1])}`) : 'No months'} · ${volInt(s.enc)} ${o.fac ? 'cases' : 'encounters'} · ${o.fac ? finShort(s.ch) + ' charged' : volInt(s.w) + ' work RVUs'} · ${esc(shortText([...s.locs].join(', '), 90))}</p>${chgCPTTableHTML(s.cpt, meta.descs || {})}<p class="help" style="margin:10px 0 0">${o.fac ? 'These are the hospital\'s charges on this provider\'s cases: room time by the minute, implants, supplies and recovery. Lines without a code are charge items that have no CPT or HCPCS code.' : 'CPT codes are five characters; HCPCS codes start with a letter (G0463 is the hospital\'s facility fee for a clinic visit, S9088 the urgent care service fee, G2211 an add-on for ongoing complex care).'} Payments are not shown by code because they post to the patient account as a whole.</p>` });
+  ui.cptx = { recs, fac: !!o.fac, who: o.fac ? (chgAttDisplay(o.att) || 'Attending not recorded') : (p || 'All providers'), where };
+  openModal({ title, wide: true, body: `${recs.length ? `<div class="no-print" style="display:flex;justify-content:flex-end;margin:0 0 10px"><button class="btn" data-act="cpt-xlsx">${ico('i-download')}Export to Excel</button></div>` : ''}<p class="small muted" style="margin:0 0 10px">${months.length ? (months.length === 1 ? fmtMonth(months[0]) : `${fmtMonth(months[0])} to ${fmtMonth(months[months.length - 1])}`) : 'No months'} · ${volInt(s.enc)} ${o.fac ? 'cases' : 'encounters'} · ${o.fac ? finShort(s.ch) + ' charged' : volInt(s.w) + ' work RVUs'} · ${esc(shortText([...s.locs].join(', '), 90))}</p>${chgCPTTableHTML(s.cpt, meta.descs || {})}<p class="help" style="margin:10px 0 0">${o.fac ? 'These are the hospital\'s charges on this provider\'s cases: room time by the minute, implants, supplies and recovery. Lines without a code are charge items that have no CPT or HCPCS code.' : 'CPT codes are five characters; HCPCS codes start with a letter (G0463 is the hospital\'s facility fee for a clinic visit, S9088 the urgent care service fee, G2211 an add-on for ongoing complex care).'} Payments are not shown by code because they post to the patient account as a whole.</p>` });
+}
+/* ============================================================================================
+   Excel exports: the codes behind one provider or clinic, and a whole clinic with quarter and year comparisons.
+   Everything is built in the browser from what is already stored: counts and dollars, never a patient.
+   ============================================================================================ */
+async function xlReady() { try { if (!window.XLSX) await loadScript('lib/xlsx.full.min.js'); return true; } catch { toast('The spreadsheet library (lib/xlsx.full.min.js) is missing from the web folder.', 'err'); return false; } }
+const xlOk = (v) => v !== null && v !== undefined && typeof v === 'number' && isFinite(v);
+const XL = {
+  n: (v) => (xlOk(v) ? { v: Math.round(v), t: 'n', z: '#,##0' } : null),                       // whole number
+  d: (v, dp) => (xlOk(v) ? { v: +v.toFixed(dp || 2), t: 'n', z: dp === 1 ? '#,##0.0' : '#,##0.00' } : null),
+  m: (v) => (xlOk(v) ? { v: Math.round(v), t: 'n', z: '$#,##0;-$#,##0' } : null),              // dollars
+  p: (v) => (xlOk(v) ? { v: Math.round(v * 10000) / 10000, t: 'n', z: '0.0%' } : null),        // a fraction shown as a percent
+};
+function xlSheet(rows, widths, filterAt) {
+  const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = widths.map((w) => ({ wch: w }));
+  if (filterAt !== undefined && rows.length > filterAt + 1) ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: filterAt, c: 0 }, e: { r: rows.length - 1, c: rows[filterAt].length - 1 } }) };
+  return ws;
+}
+const xlDiff = (a, b) => (xlOk(a) && xlOk(b) ? a - b : null);
+const xlPctCh = (a, b) => (xlOk(a) && xlOk(b) && b ? (a - b) / Math.abs(b) : null);
+/* quarters of the billing months: '2026-08' belongs to '2026-Q3' */
+const xlQ = (ym) => `${ym.slice(0, 4)}-Q${Math.floor((+ym.slice(5, 7) - 1) / 3) + 1}`;
+const xlQLabel = (q) => `Q${q.slice(6)} ${q.slice(0, 4)}`;
+const xlQMonths = (q) => { const y = q.slice(0, 4), s = (+q.slice(6) - 1) * 3; return [1, 2, 3].map((i) => `${y}-${String(s + i).padStart(2, '0')}`); };
+const xlQPrev = (q) => (+q.slice(6) === 1 ? `${+q.slice(0, 4) - 1}-Q4` : `${q.slice(0, 4)}-Q${+q.slice(6) - 1}`);
+const xlQYearAgo = (q) => `${+q.slice(0, 4) - 1}-Q${q.slice(6)}`;
+const xlMPrev = (ym) => { const d = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+const xlMYearAgo = (ym) => `${+ym.slice(0, 4) - 1}${ym.slice(4)}`;
+/* Which billing months hold a whole month. A month is whole when its own RVU report was uploaded and the report ran to the end of it. */
+function xlBillingMonths() {
+  const meta = chgMeta() || {}, own = Object.keys(meta.months || {}), all = chgMonthsAvailable(), full = new Set(own.length ? own : all), why = {};
+  all.forEach((m) => { if (!full.has(m)) why[m] = 'late charges only; this month\'s own report is not loaded'; });
+  const asOf = meta.asOf || '', last = all[all.length - 1];
+  if (last && asOf.slice(0, 7) === last) { const end = new Date(+last.slice(0, 4), +last.slice(5, 7), 0).getDate(); if (+asOf.slice(8, 10) < end - 3) { full.delete(last); why[last] = `runs to ${fmtDate(asOf)} only`; } }
+  return { all, full, why };
+}
+function xlQuarterState(q, bm) { const ms = xlQMonths(q), have = ms.filter((m) => bm.full.has(m)); return { complete: have.length === 3, have: have.length, text: have.length === 3 ? '3 of 3' : `${have.length} of 3` }; }
+const xlAvgLevel = (em) => { const t = em.new + em.est; return t ? EM_ALL.reduce((s, c) => s + (em.lvl[c] || 0) * (+c.slice(-1)), 0) / t : null; };
+/* one row of billing measures for a set of records */
+function xlBillRow(recs) { const s = chgSum(recs), em = chgEM(s.cpt); return { s, em, enc: s.enc, w: s.w, wpe: s.enc ? s.w / s.enc : null, ch: s.ch, pay: s.pay, col: s.ch ? s.pay / s.ch : null, lvl: xlAvgLevel(em) }; }
+function xlCodeRows(cpt, descs) { const rows = Object.entries(cpt).map(([code, v]) => ({ code, n: v[0], q: v[1], w: v[2], ch: v[3] })).sort((a, b) => b.q - a.q), totQ = rows.reduce((t, r) => t + r.q, 0); return { rows, totQ, sheet: [['Code', 'Type', 'Description', 'Charge lines', 'Units', 'Share of units', 'Work RVUs', 'Work RVUs per unit', 'Charges (list price)'], ...rows.map((r) => [r.code || '(no code)', r.code ? codeKind(r.code) : '', descs[r.code] || '', XL.n(r.n), XL.n(r.q), XL.p(totQ ? r.q / totQ : null), XL.d(r.w, 1), XL.d(r.q && r.w ? r.w / r.q : null), XL.m(r.ch)]), ['Total', '', `${rows.length} codes`, XL.n(rows.reduce((t, r) => t + r.n, 0)), XL.n(totQ), XL.p(totQ ? 1 : null), XL.d(rows.reduce((t, r) => t + r.w, 0), 1), null, XL.m(rows.reduce((t, r) => t + r.ch, 0))]] }; }
+/* Codes down the side, months or quarters across, with the change between the two latest whole quarters and against a year earlier. */
+function xlCodesByPeriod(recs, descs, bm) {
+  const months = [...new Set(recs.map((r) => r.period))].sort(), quarters = [...new Set(months.map(xlQ))].sort();
+  const byM = {}, byQ = {}; months.forEach((m) => { byM[m] = chgSum(recs.filter((r) => r.period === m)).cpt; }); quarters.forEach((q) => { byQ[q] = chgSum(recs.filter((r) => xlQ(r.period) === q)).cpt; });
+  const tot = chgSum(recs).cpt, codes = Object.keys(tot).sort((a, b) => tot[b][1] - tot[a][1]), u = (o, c) => (o && o[c] ? o[c][1] : 0);
+  const wholeQ = quarters.filter((q) => xlQuarterState(q, bm).complete), lastQ = wholeQ[wholeQ.length - 1], prevQ = lastQ && wholeQ.includes(xlQPrev(lastQ)) ? xlQPrev(lastQ) : null, yaQ = lastQ && wholeQ.includes(xlQYearAgo(lastQ)) ? xlQYearAgo(lastQ) : null;
+  const monthSheet = [['Code', 'Description', ...months.map((m) => fmtMonth(m) + (bm.full.has(m) ? '' : ' (part)')), 'Total units'], ...codes.map((c) => [c || '(no code)', descs[c] || '', ...months.map((m) => XL.n(u(byM[m], c))), XL.n(u(tot, c))]), ['Total', '', ...months.map((m) => XL.n(Object.values(byM[m]).reduce((t, v) => t + v[1], 0))), XL.n(Object.values(tot).reduce((t, v) => t + v[1], 0))]];
+  const qHead = ['Code', 'Description', ...quarters.map((q) => { const st = xlQuarterState(q, bm); return xlQLabel(q) + (st.complete ? '' : ` (${st.text} months)`); })];
+  if (prevQ) qHead.push(`Change, ${xlQLabel(lastQ)} vs ${xlQLabel(prevQ)}`, '% change'); if (yaQ) qHead.push(`Change, ${xlQLabel(lastQ)} vs ${xlQLabel(yaQ)}`, '% change');
+  const qRow = (label, desc, get) => { const row = [label, desc, ...quarters.map((q) => XL.n(get(q)))]; if (prevQ) row.push(XL.n(get(lastQ) - get(prevQ)), XL.p(xlPctCh(get(lastQ), get(prevQ)))); if (yaQ) row.push(XL.n(get(lastQ) - get(yaQ)), XL.p(xlPctCh(get(lastQ), get(yaQ)))); return row; };
+  const quarterSheet = [qHead, ...codes.map((c) => qRow(c || '(no code)', descs[c] || '', (q) => u(byQ[q], c))), qRow('Total', '', (q) => Object.values(byQ[q]).reduce((t, v) => t + v[1], 0))];
+  return { months, quarters, monthSheet, quarterSheet, lastQ, prevQ, yaQ };
+}
+/* Month by month and quarter by quarter totals for a set of records, each with the change from the period before and from a year earlier. */
+function xlPeriodTotals(recs, bm, unitWord) {
+  const months = [...new Set(recs.map((r) => r.period))].sort(), quarters = [...new Set(months.map(xlQ))].sort();
+  const M = {}, Q = {}; months.forEach((m) => { M[m] = xlBillRow(recs.filter((r) => r.period === m)); }); quarters.forEach((q) => { Q[q] = xlBillRow(recs.filter((r) => xlQ(r.period) === q)); });
+  const head = (p) => [p, 'Whole period loaded', unitWord, 'Work RVUs', 'Work RVUs per ' + unitWord.toLowerCase().replace(/s$/, ''), 'Average office visit level', 'Charges (list price)', 'Payments so far', 'Collected', 'Work RVUs: change from the ' + p.toLowerCase() + ' before', '% change', 'Work RVUs: change from a year earlier', '% change'];
+  const line = (label, whole, x, prev, ya) => [label, whole, XL.n(x.enc), XL.d(x.w, 1), XL.d(x.wpe), XL.d(x.lvl), XL.m(x.ch), XL.m(x.pay), XL.p(x.col), XL.d(prev ? xlDiff(x.w, prev.w) : null, 1), XL.p(prev ? xlPctCh(x.w, prev.w) : null), XL.d(ya ? xlDiff(x.w, ya.w) : null, 1), XL.p(ya ? xlPctCh(x.w, ya.w) : null)];
+  const okM = (m) => bm.full.has(m) && M[m], okQ = (q) => Q[q] && xlQuarterState(q, bm).complete;
+  const monthSheet = [head('Month'), ...months.map((m) => line(fmtMonth(m), bm.full.has(m) ? 'Yes' : 'No: ' + (bm.why[m] || 'part of the month'), M[m], okM(m) && okM(xlMPrev(m)) ? M[xlMPrev(m)] : null, okM(m) && okM(xlMYearAgo(m)) ? M[xlMYearAgo(m)] : null))];
+  const quarterSheet = [head('Quarter'), ...quarters.map((q) => { const st = xlQuarterState(q, bm); return line(xlQLabel(q), st.complete ? 'Yes' : `No: ${st.text} months`, Q[q], okQ(q) && okQ(xlQPrev(q)) ? Q[xlQPrev(q)] : null, okQ(q) && okQ(xlQYearAgo(q)) ? Q[xlQYearAgo(q)] : null); })];
+  return { months, quarters, M, Q, monthSheet, quarterSheet };
+}
+const XL_COMPARE_NOTE = 'Changes are only worked out between whole periods. A quarter is compared when all three of its months are loaded, and a month when its own report was loaded and ran to month end; otherwise the change is left blank instead of comparing a part with a whole.';
+const XL_BILL_NOTE = 'Charges are list price before insurer discounts. Payments are what has posted so far, so recent months look low until collections catch up. Work RVUs are Meditech\'s fee schedule value multiplied by units.';
+const XL_PRIVACY_NOTE = 'Every row is a count or a dollar total. DocDock stores no patient names or account numbers.';
+
+/* ---- the Codes window: one provider (or everyone) at one clinic or location ---- */
+async function exportCodesExcel() {
+  const c = ui.cptx; if (!c || !c.recs.length) { toast('There is nothing to export.', 'err'); return; }
+  if (!(await xlReady())) return;
+  const meta = chgMeta() || {}, descs = meta.descs || {}, bm = xlBillingMonths(), unit = c.fac ? 'Cases' : 'Encounters';
+  const T = xlBillRow(c.recs), codes = xlCodeRows(T.s.cpt, descs), per = xlCodesByPeriod(c.recs, descs, bm), tot = xlPeriodTotals(c.recs, bm, unit);
+  const span = per.months.length ? (per.months.length === 1 ? fmtMonth(per.months[0]) : `${fmtMonth(per.months[0])} to ${fmtMonth(per.months[per.months.length - 1])}`) : '';
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, xlSheet([
+    [c.fac ? 'Hospital facility charges by code' : 'Codes billed'], [c.who], [c.where ? `Where: ${c.where}` : 'Where: every location'], [`Months: ${span}`], [`Exported ${fmtDate(todayISO())} from DocDock`], [],
+    ['Measure', 'Value'],
+    [unit, XL.n(T.enc)], ['Work RVUs', XL.d(T.w, 1)], ['Work RVUs per ' + unit.toLowerCase().replace(/s$/, ''), XL.d(T.wpe)],
+    ...(c.fac ? [] : [['Office visits, new patients', XL.n(T.em.new)], ['Office visits, established patients', XL.n(T.em.est)], ['Average office visit level', XL.d(T.lvl)]]),
+    ['Charges (list price)', XL.m(T.ch)], ['Payments so far', XL.m(T.pay)], ['Collected', XL.p(T.col)], ['Distinct codes', XL.n(codes.rows.length)], ['Locations', [...T.s.locs].join(', ')],
+  ], [44, 60]), 'Summary');
+  XLSX.utils.book_append_sheet(wb, xlSheet(codes.sheet, [12, 9, 48, 13, 11, 14, 12, 18, 20], 0), 'Codes');
+  XLSX.utils.book_append_sheet(wb, xlSheet(per.quarterSheet, [12, 44, ...per.quarters.map(() => 20), 26, 12, 26, 12], 0), 'Codes by quarter');
+  XLSX.utils.book_append_sheet(wb, xlSheet(per.monthSheet, [12, 44, ...per.months.map(() => 14), 13], 0), 'Codes by month');
+  XLSX.utils.book_append_sheet(wb, xlSheet(tot.quarterSheet, [14, 26, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11]), 'Totals by quarter');
+  XLSX.utils.book_append_sheet(wb, xlSheet(tot.monthSheet, [14, 40, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11]), 'Totals by month');
+  XLSX.utils.book_append_sheet(wb, xlSheet([['How to read this'], ['Codes by quarter and Codes by month count units billed of each code. Totals by quarter and by month give encounters, work RVUs, charges and payments for the same selection.'], [XL_COMPARE_NOTE], [XL_BILL_NOTE], ['CPT codes are five characters; HCPCS codes start with a letter (G0463 is the hospital\'s facility fee for a clinic visit).'], [XL_PRIVACY_NOTE]], [150]), 'About');
+  XLSX.writeFile(wb, `codes-${chgSlug(c.who)}${c.where ? '-' + chgSlug(c.where) : ''}-${todayISO()}.xlsx`);
+}
+
+/* ---- a whole clinic: the operating statement with quarter and year comparisons, then providers, codes and what they bring ---- */
+async function exportClinicExcel() {
+  const rec = finCurrentDept(); if (!rec) return;
+  if (!(await xlReady())) return;
+  const meta = finMeta() || {}, cy = rec.year, py = meta.py || cy - 1, per = finPeriod(rec, 'ytd'), asOf = per.asOf, unit = rec.unit || 'Visits', u1 = unit.toLowerCase().replace(/s$/, '');
+  const wb = XLSX.utils.book_new(), add = (name, rows, widths, filterAt) => XLSX.utils.book_append_sheet(wb, xlSheet(rows, widths, filterAt), name);
+  const hasSeries = (w) => rec.lines.some((l) => l[w] && l[w].some((v) => v)), hasBu = hasSeries('bu'), hasPy = hasSeries('py');
+  /* the measures, each worked out the same way for any set of months and any of actual, budget and prior year */
+  const MEAS = [
+    [unit, 'n', (a) => a.vis], ['Net revenue', 'm', (a) => a.netRev], ['Total expenses', 'm', (a) => a.totExp], ['EBITDA', 'm', (a) => a.ebitda],
+    ['EBITDA as a share of net revenue', 'p', (a) => (a.netRev ? a.ebitda / a.netRev : null)],
+    [`Net revenue per ${u1}`, 'd', (a) => a.revUnit], [`Cost per ${u1}`, 'd', (a) => a.expUnit], [`Margin per ${u1}`, 'd', (a) => a.marginUnit],
+    ['Provider pay', 'm', (a) => a.provPay], ['Supplies and other per-visit costs', 'm', (a) => a.supplies], ['Staff, rent and overhead', 'm', (a) => a.overhead],
+    [`Break-even ${unit.toLowerCase()} a month (finance statement method)`, 'n', (a) => a.byMode.finance.beMo], ['Share of break-even reached (finance statement method)', 'p', (a) => a.byMode.finance.coverage],
+    [`Break-even ${unit.toLowerCase()} a month (providers on salary)`, 'n', (a) => a.byMode.salaried.beMo], ['Share of break-even reached (providers on salary)', 'p', (a) => a.byMode.salaried.coverage],
+    ['Paid hours', 'n', (a) => a.hours], [`Paid hours per ${u1}`, 'd', (a) => (a.vis && a.hours ? a.hours / a.vis : null)],
+  ];
+  const calc = (months, which) => (months.length && rec.lines.some((l) => l[which] && months.some((i) => l[which][i] !== null && l[which][i] !== undefined)) ? finCalc(rec, months, which, 'finance') : null);
+  const val = (a, m) => { if (!a) return null; const v = m[2](a); return xlOk(v) ? v : null; }, cell = (v, t) => XL[t === 'd' ? 'd' : t](v);
+  /* change between two values of a measure: dollars or counts as a difference, shares as percentage points */
+  const chg = (m, a, b) => cell(xlDiff(a, b), m[1]), pct = (m, a, b) => (m[1] === 'p' ? null : XL.p(xlPctCh(a, b)));
+  const ytdM = per.months, A = calc(ytdM, 'cy'), B = hasBu ? calc(ytdM, 'bu') : null, P = hasPy ? calc(ytdM, 'py') : null, PF = hasPy ? calc(Array.from({ length: 12 }, (_, i) => i), 'py') : null;
+  const spanLabel = `${VOL_MONTHS[0]}–${VOL_MONTHS[asOf - 1]}`;
+  add('Summary', [
+    [rec.label], [`${rec.code} · ${rec.name}`], [`Operating statement closed through ${VOL_MONTHS[asOf - 1]} ${cy}`], [`Exported ${fmtDate(todayISO())} from DocDock`], [],
+    ['Measure', `${spanLabel} ${cy} actual`, `${spanLabel} ${cy} budget`, 'Actual − budget', '% against budget', `${spanLabel} ${py} actual`, `Change from ${py}`, `% change from ${py}`, `Full year ${py}`],
+    ...MEAS.map((m) => { const a = val(A, m), b = val(B, m), p = val(P, m); return [m[0], cell(a, m[1]), cell(b, m[1]), chg(m, a, b), pct(m, a, b), cell(p, m[1]), chg(m, a, p), pct(m, a, p), cell(val(PF, m), m[1])]; }),
+    [], ['Shares (rows ending in "share") change in percentage points, so their % columns are left blank.'],
+  ], [52, 20, 20, 16, 16, 20, 16, 18, 16]);
+  /* quarters: last year's four, then this year's as far as the statement is closed */
+  const quarters = [];
+  if (hasPy) for (let q = 0; q < 4; q++) quarters.push({ y: py, q, which: 'py', months: [0, 1, 2].map((i) => q * 3 + i), whole: true });
+  for (let q = 0; q < 4; q++) { const ms = [0, 1, 2].map((i) => q * 3 + i).filter((i) => i < asOf); if (ms.length) quarters.push({ y: cy, q, which: 'cy', months: ms, whole: ms.length === 3 }); }
+  quarters.forEach((x) => { x.a = calc(x.months, x.which); x.label = `Q${x.q + 1} ${x.y}` + (x.whole ? '' : ` (${x.months.map((i) => VOL_MONTHS[i]).join(', ')} only)`); });
+  const live = quarters.filter((x) => x.a);
+  add('By quarter', [['Measure', ...live.map((x) => x.label)], ...MEAS.map((m) => [m[0], ...live.map((x) => cell(val(x.a, m), m[1]))])], [52, ...live.map(() => 18)]);
+  const whole = live.filter((x) => x.whole), pairs = whole.slice(1).map((x, i) => [x, whole[i]]).filter(([x, w]) => (x.y === w.y && x.q === w.q + 1) || (x.y === w.y + 1 && x.q === 0 && w.q === 3));
+  if (pairs.length) add('Quarter over quarter', [
+    ['Change from the quarter before, in dollars, counts or percentage points'], ['Measure', ...pairs.map(([x, w]) => `Q${x.q + 1} ${x.y} vs Q${w.q + 1} ${w.y}`)],
+    ...MEAS.map((m) => [m[0], ...pairs.map(([x, w]) => chg(m, val(x.a, m), val(w.a, m)))]), [],
+    ['Change from the quarter before, as a percent'], ['Measure', ...pairs.map(([x, w]) => `Q${x.q + 1} ${x.y} vs Q${w.q + 1} ${w.y}`)],
+    ...MEAS.filter((m) => m[1] !== 'p').map((m) => [m[0], ...pairs.map(([x, w]) => pct(m, val(x.a, m), val(w.a, m)))]), [],
+    ['Only whole quarters are compared. A quarter that is not yet closed is left out here and shown on the Year over year sheet against the same months of last year.'],
+  ], [52, ...pairs.map(() => 22)]);
+  if (hasPy) {
+    const blocks = [{ label: `${spanLabel} (year to date)`, a: A, p: P }, ...live.filter((x) => x.which === 'cy').map((x) => ({ label: x.whole ? `Q${x.q + 1}` : `Q${x.q + 1} (${x.months.map((i) => VOL_MONTHS[i]).join(', ')} only)`, a: x.a, p: calc(x.months, 'py') }))];
+    add('Year over year', [
+      ['', ...blocks.flatMap((b) => [b.label, '', '', ''])], ['Measure', ...blocks.flatMap(() => [`${cy}`, `${py}`, 'Change', '% change'])],
+      ...MEAS.map((m) => [m[0], ...blocks.flatMap((b) => { const a = val(b.a, m), p = val(b.p, m); return [cell(a, m[1]), cell(p, m[1]), chg(m, a, p), pct(m, a, p)]; })]), [],
+      [`Each block compares the same months in ${cy} and ${py}.`],
+    ], [52, ...blocks.flatMap(() => [16, 16, 14, 11])]);
+  }
+  const mKeys = [['vis', unit, 'n'], ['netRev', 'Net revenue', 'm'], ['totExp', 'Total expenses', 'm'], ['ebitda', 'EBITDA', 'm']], series = [['cy', `${cy} actual`], ...(hasBu ? [['bu', `${cy} budget`]] : []), ...(hasPy ? [['py', `${py} actual`]] : [])];
+  const mv = (k, w, i) => { const l = finLine(rec, k); const v = l && l[w] ? l[w][i] : null; return xlOk(v) ? v : (k === 'ebitda' ? xlDiff(mv('netRev', w, i), mv('totExp', w, i)) : null); };
+  add('By month', [['Month', ...mKeys.flatMap(([, l]) => series.map(([, s]) => `${l}, ${s}`))], ...VOL_MONTHS.map((mn, i) => [mn, ...mKeys.flatMap(([k, , t]) => series.map(([w]) => (w === 'cy' && i >= asOf ? null : cell(mv(k, w, i), t))))])], [10, ...mKeys.flatMap(() => series.map(() => 22))]);
+  /* the statement itself, line by line */
+  const sumL = (l, w, months) => { if (!l[w]) return null; let s = 0, any = false; months.forEach((i) => { const v = l[w][i]; if (xlOk(v)) { s += v; any = true; } }); return any ? s : null; };
+  const cyQ = live.filter((x) => x.which === 'cy'), pyQ = live.filter((x) => x.which === 'py'), st = [['Line', `${spanLabel} ${cy} actual`, ...(hasBu ? [`${spanLabel} ${cy} budget`, 'Actual − budget'] : []), ...(hasPy ? [`${spanLabel} ${py} actual`, `Actual − ${py}`] : []), ...cyQ.map((x) => x.label), ...pyQ.map((x) => x.label)]];
+  const stRow = (l, label, t) => { const a = sumL(l, 'cy', ytdM), b = hasBu ? sumL(l, 'bu', ytdM) : null, p = hasPy ? sumL(l, 'py', ytdM) : null, c = (v) => XL[t](v); st.push([label, c(a), ...(hasBu ? [c(b), c(xlDiff(a || 0, b === null && a === null ? null : b || 0))] : []), ...(hasPy ? [c(p), c(xlDiff(a || 0, p === null && a === null ? null : p || 0))] : []), ...cyQ.map((x) => c(sumL(l, 'cy', x.months))), ...pyQ.map((x) => c(sumL(l, 'py', x.months)))]); };
+  const pushK = (k, label, t) => { const l = finLine(rec, k); if (l) stRow(l, label, t || 'm'); };
+  pushK('vis', unit, 'n'); rec.lines.filter((l) => l.s === 'rev' && l.k !== 'grossRev').forEach((l) => stRow(l, '    ' + l.l.replace(/^Revenue\s*-\s*/i, ''), 'm'));
+  pushK('grossRev', 'Gross revenue'); pushK('allow', '    Contractual allowances'); pushK('badDebt', '    Bad debt'); pushK('npr', 'Net patient revenue'); pushK('otherRev', '    Other revenue'); pushK('netRev', 'TOTAL NET REVENUE');
+  finExpGroups(rec).forEach((g) => { stRow(g, g.l, 'm'); finGL(rec, g.k).forEach((l) => stRow(l, `        ${l.k.slice(2)} ${l.l}`, 'm')); });
+  pushK('totExp', 'TOTAL EXPENSES'); pushK('ebitda', 'EBITDA'); pushK('hoursTotal', 'Total hours', 'n'); pushK('hoursProd', 'Productive hours', 'n'); pushK('hoursOT', 'Overtime hours', 'n'); pushK('hoursPTO', 'PTO hours', 'n');
+  add('Statement', st, [50, ...st[0].slice(1).map(() => 20)]);
+  /* ---- billing: providers, codes and visit levels, from the provider RVU reports ---- */
+  const allHere = chgRecords().filter((r) => r.dept === rec.code), recs = allHere.filter((r) => !chgIsFac(r)), about = [];
+  if (recs.length) {
+    const cm = chgMeta() || {}, descs = cm.descs || {}, bm = xlBillingMonths(), T = xlBillRow(recs), byProv = {}; recs.forEach((r) => { (byProv[r.provider] = byProv[r.provider] || []).push(r); });
+    const provs = Object.entries(byProv).map(([name, rs]) => ({ name, rs, x: xlBillRow(rs) })).sort((a, b) => b.x.w - a.x.w);
+    const months = [...new Set(recs.map((r) => r.period))].sort(), bSpan = months.length === 1 ? fmtMonth(months[0]) : `${fmtMonth(months[0])} to ${fmtMonth(months[months.length - 1])}`;
+    const pRow = (label, cred, x) => [label, cred, XL.n(x.enc), XL.d(x.w, 1), XL.p(T.w ? x.w / T.w : null), XL.d(x.wpe), XL.n(x.em.new), XL.n(x.em.est), XL.d(x.lvl), XL.m(x.ch), XL.m(x.pay), XL.p(x.col)];
+    add('Providers', [[`Billing by provider, ${bSpan}`], ['Provider', 'Credential', 'Encounters', 'Work RVUs', 'Share of clinic work RVUs', 'Work RVUs per encounter', 'Office visits, new', 'Office visits, established', 'Average office visit level', 'Charges (list price)', 'Payments so far', 'Collected'], ...provs.map((p) => pRow(p.name, chgProviderParts(p.name).cred || '', p.x)), pRow('All providers', '', T)], [34, 12, 12, 12, 16, 16, 14, 16, 16, 20, 16, 11], 1);
+    /* provider by quarter and by month, long form so it filters and pivots */
+    const long = (kind) => { const out = [['Provider', kind, 'Whole period loaded', 'Encounters', 'Work RVUs', 'Work RVUs per encounter', 'Average office visit level', 'Charges (list price)', 'Payments so far', 'Collected', `Work RVUs: change from the ${kind.toLowerCase()} before`, '% change', 'Work RVUs: change from a year earlier', '% change']]; [{ name: 'All providers', rs: recs }, ...provs].forEach((p) => { const t = xlPeriodTotals(p.rs, bm, 'Encounters'), sheet = kind === 'Quarter' ? t.quarterSheet : t.monthSheet; sheet.slice(1).forEach((r) => out.push([p.name, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]])); }); return out; };
+    add('Providers by quarter', long('Quarter'), [34, 12, 24, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11], 0);
+    add('Providers by month', long('Month'), [34, 12, 38, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11], 0);
+    const codes = xlCodeRows(T.s.cpt, descs), cper = xlCodesByPeriod(recs, descs, bm);
+    add('Codes', codes.sheet, [12, 9, 48, 13, 11, 14, 12, 18, 20], 0);
+    add('Codes by quarter', cper.quarterSheet, [12, 44, ...cper.quarters.map(() => 20), 26, 12, 26, 12], 0);
+    add('Codes by month', cper.monthSheet, [12, 44, ...cper.months.map(() => 14), 13], 0);
+    add('Codes by provider', [['Provider', 'Code', 'Type', 'Description', 'Units', 'Work RVUs', 'Charges (list price)'], ...provs.flatMap((p) => Object.entries(p.x.s.cpt).sort((a, b) => b[1][1] - a[1][1]).map(([c, v]) => [p.name, c || '(no code)', c ? codeKind(c) : '', descs[c] || '', XL.n(v[1]), XL.d(v[2], 1), XL.m(v[3])]))], [34, 12, 9, 48, 11, 12, 20], 0);
+    const lvRow = (label, when, em) => { const est = em.est, hi = (em.lvl['99214'] || 0) + (em.lvl['99215'] || 0); return [label, when, ...EM_ALL.map((c) => XL.n(em.lvl[c] || 0)), XL.n(em.new), XL.n(em.est), XL.d(xlAvgLevel(em)), XL.p(est ? hi / est : null)]; };
+    add('Visit levels', [['Who', 'When', ...EM_ALL, 'New patients', 'Established patients', 'Average level', 'Established visits at level 4 or 5'], lvRow('All providers', bSpan, T.em), ...cper.quarters.map((q) => { const st = xlQuarterState(q, bm); return lvRow('All providers', xlQLabel(q) + (st.complete ? '' : ` (${st.text} months)`), chgEM(chgSum(recs.filter((r) => xlQ(r.period) === q)).cpt)); }), ...provs.filter((p) => p.x.em.new + p.x.em.est).map((p) => lvRow(p.name, bSpan, p.x.em))], [34, 26, ...EM_ALL.map(() => 9), 14, 18, 14, 26], 0);
+    about.push(`Billing sheets (Providers, Codes, Visit levels) come from the provider RVU reports for ${bSpan}. ${bm.all.filter((m) => !bm.full.has(m)).length ? 'Not whole months: ' + bm.all.filter((m) => !bm.full.has(m)).map((m) => `${fmtMonth(m)} (${bm.why[m]})`).join('; ') + '.' : 'Every loaded month is a whole month.'}`, XL_COMPARE_NOTE, XL_BILL_NOTE);
+    const fs = chgSum(allHere.filter(chgIsFac)); if (fs.ch) about.push(`${finMoney(fs.ch)} of hospital facility charges on ${volInt(fs.enc)} cases were also billed at this location. They are the hospital's own billing and are not in the provider sheets.`);
+  } else about.push('No provider RVU reports are loaded for this department, so there are no provider or code sheets.');
+  /* ---- what the providers bring to the rest of the hospital ---- */
+  try {
+    const ds = finDownstreamRows(rec);
+    if (ds.rows.length) { add('Ordered at the hospital', [['Hospital imaging and services these providers ordered (the provider is the attending on the hospital account)'], ['Provider', 'Encounters here', 'Hospital imaging exams', 'Hospital imaging charges', 'Imaging taken in this clinic, exams', 'Imaging taken in this clinic, charges', 'Surgery, procedure and therapy cases', 'Facility charges on those cases', 'Total charges', 'Orders in the imaging report'], ...ds.rows.map((x) => [x.name, XL.n(x.enc), XL.n(x.hi.n), XL.m(x.hi.ch), XL.n(x.ci.n), XL.m(x.ci.ch), XL.n(x.pr.enc), XL.m(x.pr.ch), XL.m(x.tot), XL.n(x.orders)])], [34, 14, 16, 18, 18, 18, 18, 20, 16, 16], 1); about.push('Ordered at the hospital: charges booked to other departments on accounts where the clinic provider is the attending. None of it is in this department\'s revenue or EBITDA. A provider who works in more than one clinic appears on each clinic\'s export, so do not add these across clinics.'); }
+  } catch (e) { console.error('export, ordered at the hospital', e); }
+  try {
+    const pm = pwMeta(), win = pwWindow(), mine = pwRecords().filter((r) => r.dept === rec.code);
+    if (pm && mine.length) { const bp = {}; mine.filter((r) => !r.all).forEach((r) => { (bp[r.provider] = bp[r.provider] || []).push(r); }); const rows = Object.entries(bp).map(([name, rs]) => ({ name, s: pwSum(rs, win) })).filter((x) => x.s.n).sort((a, b) => b.s.ch - a.s.ch), Tt = pwSum(mine.filter((r) => r.all), win), g = (s) => PW_GROUPS.flatMap(([k]) => [XL.n(s.byGroup[k].n), XL.m(s.byGroup[k].ch)]);
+      add('After a visit', [[`Surgeries and procedures patients had within ${win} days after a visit here`], ['Provider seen before the procedure', 'Cases', ...PW_GROUPS.flatMap(([, l]) => [`${l}, cases`, `${l}, facility charges`]), 'Total facility charges'], ...rows.map((x) => [x.name, XL.n(x.s.n), ...g(x.s), XL.m(x.s.ch)]), ['All providers, each case once', XL.n(Tt.n), ...g(Tt), XL.m(Tt.ch)]], [36, 10, ...PW_GROUPS.flatMap(() => [16, 22]), 22], 1);
+      about.push(`After a visit: ${String(pwCaveat(pm, win)).replace(/<[^>]+>/g, '')}`); }
+  } catch (e) { console.error('export, after a visit', e); }
+  add('About', [['How to read this workbook'],
+    ['Summary, By quarter, Quarter over quarter, Year over year, By month and Statement come from finance\'s departmental operating statement.'],
+    ['Net revenue is after insurer discounts and bad debt. EBITDA is net revenue less total expenses. Per-visit figures divide by the visits on the statement.'],
+    ['Break-even visits = fixed cost ÷ (net revenue per visit − variable cost per visit). The finance statement method counts provider pay as rising with visits; the providers on salary method counts it as fixed. Both are shown.'],
+    ['A quarter is worked out from its own three months, so its break-even and per-visit figures are for that quarter alone.'],
+    ...about.map((t) => [t]), [XL_PRIVACY_NOTE]], [160]);
+  XLSX.writeFile(wb, `clinic-${chgSlug(rec.label)}-${todayISO()}.xlsx`);
 }
 function analyticsSwitcher(which) { return finSwitcher(which); }
 /* Reports home: the referral tracking report, with the switch to the other two reports. */
@@ -6455,6 +6655,9 @@ const actions = {
   'ph-tab': (el) => { ui.ph.tab = el.dataset.v; const y = window.scrollY; rerender(); window.scrollTo(0, Math.min(y, 260)); },
   'pw-clear': () => clearPathways(),
   'pw-xlsx': (el) => exportPathExcel(el.dataset.prov || ''),
+  'cpt-xlsx': () => exportCodesExcel(),
+  'cpt-xlsx-dept': (el) => { const d = finDept(el.dataset.dept); ui.cptx = { recs: chgRecords().filter((r) => r.dept === el.dataset.dept && !chgIsFac(r)), fac: false, who: 'All providers', where: d ? d.label : '' }; exportCodesExcel(); },
+  'fin-xlsx': () => exportClinicExcel(),
   'pw-goto': (el, e) => { if (e) e.preventDefault(); ui.bl.view = 'path'; if (location.hash === '#/reports/billing') rerender(); else location.hash = '#/reports/billing'; },
   'export-chg': () => exportCharges(),
   'fin-group': (el) => { ui.fin.group = el.dataset.v; rerender(); },
