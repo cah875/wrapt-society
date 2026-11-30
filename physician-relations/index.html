@@ -5065,7 +5065,37 @@ function updateFinCoding() { const el = $('#fin-coding'), rec = finCurrentDept()
 /* ============================================================================================
    Provider billing: CPT, RVU, charges and payments by performing provider and visit location.
    ============================================================================================ */
-function chgRecords() { return (db.charges || []).filter((r) => r.id !== 'meta' && r.period); }
+function chgRaw() { return (db.charges || []).filter((r) => r.id !== 'meta' && r.period); }
+/* Meditech files a charge under the location where it was entered, so a provider from another service can turn up under a
+   clinic they are not part of. Those providers are taken off the clinic here: their lines keep their location (so the billing
+   report still shows them there) but stop counting toward the clinic's providers, pay, coding and downstream figures.
+   FIN_NOT_HERE is the built-in list, by last name; an administrator adds to it or overrides it per clinic (settings.finHide). */
+const FIN_NOT_HERE = { '33004': ['creekmore', 'sarkis'] };   // Women's Care
+function finHiddenAt(code, provider) {
+  if (!code || !provider) return false; const c = ((db.settings || {}).finHide || {})[code], d = FIN_NOT_HERE[code]; if (!c && !d) return false;
+  if (c && (c.on || []).includes(provider)) return false; if (c && (c.off || []).includes(provider)) return true;
+  return !!d && d.includes((chgProviderParts(provider).last || '').toLowerCase());
+}
+function chgRecords() { return chgRaw().map((r) => (r.dept && !chgIsFac(r) && finHiddenAt(r.dept, r.provider) ? { ...r, dept: '', deptOff: r.dept } : r)); }
+/* everyone who billed under a clinic's locations, with whether they count there */
+function finClinicProviders(code) { const o = {}; chgRaw().forEach((r) => { if (r.dept !== code || chgIsFac(r)) return; const x = o[r.provider] = o[r.provider] || { name: r.provider, enc: 0, w: 0, hidden: finHiddenAt(code, r.provider) }; x.enc += r.enc; x.w += r.w; }); return Object.values(o).sort((a, b) => b.enc - a.enc); }
+function finNotHereNoteHTML(rec) {
+  const all = finClinicProviders(rec.code), off = all.filter((x) => x.hidden); if (!all.length || (!off.length && !isAdmin())) return '';
+  const btn = isAdmin() ? ` <button class="btn sm link no-print" data-act="fin-provs" data-dept="${esc(rec.code)}">${off.length ? 'Change who counts here' : 'Choose which providers count at this clinic'}</button>` : '';
+  return off.length ? `<p class="small" style="margin:10px 0 0"><b>Not counted at this clinic:</b> ${off.map((x) => `${esc(x.name)} (${volInt(x.enc)} encounters)`).join(', ')}. Meditech filed these under this clinic's location, but the provider${off.length === 1 ? ' is' : 's are'} not part of ${esc(rec.label)}, so they are left out of the providers, pay, coding and downstream figures on this page. The statement at the top is finance's and is not changed.${btn}</p>` : `<p class="small" style="margin:10px 0 0">${btn}</p>`;
+}
+function openClinicProvidersModal(code) {
+  const rec = finDept(code), all = finClinicProviders(code); if (!rec || !all.length) return;
+  openModal({ title: `Providers who count at ${rec.label}`, submitLabel: 'Save', body: `<p style="margin:0 0 12px">Everyone who billed under this clinic's location in the RVU reports. Untick a provider who is not part of this clinic, such as a surgeon who saw a patient here. They stay on the Provider billing report under the location, and are left out of this clinic's providers, pay planner, visit coding and downstream figures.</p>
+      <ul class="list" id="fin-provs-list">${all.map((x) => `<li><label class="check" style="flex:1"><input type="checkbox" value="${esc(x.name)}" ${x.hidden ? '' : 'checked'}> <b>${esc(x.name)}</b></label><span class="muted small nowrap">${volInt(x.enc)} encounters · ${volInt(x.w)} work RVUs</span></li>`).join('')}</ul>
+      <p class="help" style="margin:10px 0 0">This applies to everyone who uses DocDock. ${pwMeta() ? 'The "each case once" total for procedures after a visit is worked out when the trace runs, so run <b>Trace patients to procedures</b> again after changing this.' : ''}</p>`,
+    onSubmit: () => {
+      const off = [], on = [], base = FIN_NOT_HERE[code] || [];
+      document.querySelectorAll('#fin-provs-list input').forEach((i) => { const builtIn = base.includes((chgProviderParts(i.value).last || '').toLowerCase()); if (!i.checked && !builtIn) off.push(i.value); if (i.checked && builtIn) on.push(i.value); });
+      const h = db.settings.finHide = db.settings.finHide || {}; if (off.length || on.length) h[code] = { off, on }; else delete h[code];
+      saveDB(); toast('Saved'); rerender(); return true;
+    } });
+}
 function chgMeta() { return (db.charges || []).find((r) => r.id === 'meta') || null; }
 function chgSlug(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'x'; }
 function chgHash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); }
@@ -5163,7 +5193,7 @@ function applyChargesImport(parsed, mainMonths) {
   const pl = chgPlan(parsed, mainMonths), meta = chgMeta() || { id: 'meta', months: {}, descs: {} };
   const drop = new Set(pl.replaced.map((r) => r.id)), fileMonths = new Set(parsed.months);
   /* a DocDock data file is a full copy of those months, spill-over included, so it replaces them outright */
-  const keep = chgRecords().filter((r) => (parsed.isFile ? !fileMonths.has(r.period) : !drop.has(r.id)));
+  const keep = chgRaw().filter((r) => (parsed.isFile ? !fileMonths.has(r.period) : !drop.has(r.id)));
   const recs = parsed.records.map((r) => { const p = chgIsFac(r) ? null : chgMatchPhysician(r.provider), ap = r.att ? chgAttPhysician(r.att) : null; const isMain = parsed.isFile || pl.main.has(r.period); return { ...r, ...(isMain ? {} : { src: pl.src, id: r.id + '_s' + pl.src.replace(/[^0-9]/g, '') }), physicianId: p ? p.id : '', ...(r.att ? { attPhysicianId: ap ? ap.id : '' } : {}) }; });
   meta.months = meta.months || {}; [...pl.main].forEach((m) => { meta.months[m] = parsed.source; });
   meta.descs = Object.assign({}, meta.descs || {}, parsed.descs || {});
@@ -5176,7 +5206,7 @@ function applyChargesImport(parsed, mainMonths) {
 }
 function exportCharges() {
   const meta = chgMeta() || {};
-  download(`provider-billing-${todayISO()}.json`, JSON.stringify({ app: 'nwsh-physician-relations', kind: 'provider-billing', exportedAt: nowISO(), exportedBy: session.name, meta: { months: meta.months || {}, asOf: meta.asOf || '', descs: meta.descs || {}, rates: meta.rates || {} }, records: chgRecords().map(({ physicianId, attPhysicianId, id, dept, ...r }) => r) }), 'application/json');
+  download(`provider-billing-${todayISO()}.json`, JSON.stringify({ app: 'nwsh-physician-relations', kind: 'provider-billing', exportedAt: nowISO(), exportedBy: session.name, meta: { months: meta.months || {}, asOf: meta.asOf || '', descs: meta.descs || {}, rates: meta.rates || {} }, records: chgRaw().map(({ physicianId, attPhysicianId, id, dept, ...r }) => r) }), 'application/json');
 }
 const EM_NEW = ['99202', '99203', '99204', '99205'], EM_EST = ['99211', '99212', '99213', '99214', '99215'], EM_ALL = [...EM_NEW, ...EM_EST];
 function chgSum(recs) {
@@ -5346,7 +5376,10 @@ const PW_PROC_CODE = /^([1-6]\d{4}|G0105|G0121)$/i;
 /* A cell is keyed "who did it|type|procedure code"; a format 2 trace has "who did it|type". */
 function pwKey(xk) { const parts = String(xk).split('|'); let code = ''; if (parts.length >= 3 && PW_TYPES[parts[parts.length - 2]]) code = parts.pop(); const T = parts.pop(); return { att: parts.join('|'), T, code }; }
 function pwProcName(code) { if (!code) return ''; const m = pwMeta(); return (m && m.codes && m.codes[code]) || chgCodeLabel(code) || ''; }
-function pwRecords() { return pwMeta() ? (db.charges || []).filter((r) => r.kind === 'path') : []; }
+function pwRaw() { return pwMeta() ? (db.charges || []).filter((r) => r.kind === 'path') : []; }
+function pwRecords() { return pwRaw().filter((r) => r.all || !r.dept || !finHiddenAt(r.dept, r.provider)); }
+/* a trace run before a provider was taken off a clinic still has their cases in that clinic's "each case once" rows */
+function pwStaleFor(code) { return pwRaw().some((r) => !r.all && r.dept === code && finHiddenAt(code, r.provider)); }
 function pwWindow() { return PW_BUCKETS.includes(ui.pw.win) ? ui.pw.win : 90; }
 function pwNameKey(s) { return String(s || '').toUpperCase().replace(/\s*,\s*/g, ',').replace(/\s+/g, ' ').trim(); }
 function pwTop(o) { let best = '', n = -1; Object.entries(o).forEach(([k, v]) => { if (v > n) { best = k; n = v; } }); return best; }
@@ -5412,6 +5445,7 @@ function pwLink(st) {
       /* the latest visit before the procedure; a line on the day itself counts only when an office visit was billed that day */
       let lag = Infinity; dates.forEach((visit, d) => { const gap = pd - pwDay(d); if (gap >= 0 && gap < lag && (gap > 0 || visit)) lag = gap; }); if (lag > 180) return;
       const b = lag <= 30 ? 0 : lag <= 60 ? 1 : lag <= 90 ? 2 : 3, dept = finLocDept(loc), pk = dept || 'loc:' + loc, label = dept ? (FIN_DEPT_LABELS[dept] || loc) : loc;
+      if (dept && finHiddenAt(dept, prov)) return;   // not one of that clinic's providers, so not a visit to it
       /* a clinic can bill under more than one location name: a provider gets the case once per clinic */
       const vk = prov + '\u0001' + pk; if (!perProv[vk] || b < perProv[vk].b) perProv[vk] = { b, prov, loc: label, dept };
       if (!perPlace[pk] || b < perPlace[pk].b) perPlace[pk] = { b, loc: label, dept };
@@ -5512,6 +5546,7 @@ function pwDeptHTML(rec) {
   return `<section class="card" style="margin-top:14px">
       <div class="card-head"><h2>Surgeries and procedures patients had after a visit here</h2>${pwWinToggle()}</div>
       <p class="sec-kind"><span style="background:var(--amber-soft);color:var(--amber)">Followed a visit</span>The patient was seen here first, then had the procedure. It shows where patients went next, not proof of who sent them.</p>
+      ${pwStaleFor(rec.code) ? `<div class="notice" style="margin-bottom:12px">${ico('i-alert')}<div><b>The totals here still include visits with a provider who has since been taken off this clinic.</b> The provider rows are already right. ${isAdmin() ? 'Run <a href="#/reports/billing" data-act="bl-view" data-v="path">Trace patients to procedures</a> again to correct the totals.' : 'The administrator can run the trace again to correct the totals.'}</div></div>` : ''}
       <p style="margin:0 0 12px;font-size:16px;line-height:1.5">${T.n ? `In the ${win} days after a visit to ${esc(rec.label)}, its patients had ${say} at NWSH, with <b>${finShort(T.ch)}</b> of hospital facility charges. Those charges are booked to the operating room, endoscopy and procedure departments, not to this clinic.${ownSurgeons ? ' Cases done by this clinic\'s own surgeons are also counted under the surgeon in this clinic\'s hospital charges, so do not add the two together.' : ''}` : `No surgery, endoscopy or procedure was found within ${win} days of a visit to ${esc(rec.label)} in the files traced.`}</p>
       ${rows.length ? `<div class="table-wrap"><table class="breakdown bill tight">
         <thead><tr><th rowspan="2">Provider seen before the procedure</th><th rowspan="2" class="num">Cases</th>${PW_GROUPS.map(([, l]) => `<th colspan="2" ${gh}>${l}</th>`).join('')}<th rowspan="2" class="num" style="white-space:normal">Total charges</th><th rowspan="2" style="white-space:normal">Most often done by</th></tr>
@@ -5776,6 +5811,7 @@ function chgDeptSectionHTML(rec) {
       <div class="no-print" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 12px"><button class="btn" data-act="fin-xlsx">${ico('i-download')}Export this clinic to Excel</button><button class="btn" data-act="cpt-xlsx-dept" data-dept="${esc(rec.code)}">${ico('i-download')}Export all codes to Excel</button><span class="small muted">The clinic export has the statement, quarter and year comparisons, providers and codes. Each provider's <b>Codes</b> window has its own export.</span></div>
       ${chgProviderTableHTML(recs, { limit: 15, dept: rec.code })}
       ${fs.ch ? `<p class="small" style="margin:10px 0 0"><b>${finShort(fs.ch)}</b> of hospital facility charges on ${volInt(fs.enc)} cases were also billed at this location (room time, supplies and technical fees, not tied to a clinician's work). <a href="#/reports/billing" data-act="bl-goto" data-view="fac" data-loc="${esc(locs.length === 1 ? locs[0] : '')}">See them by attending provider</a>.</p>` : ''}
+      ${finNotHereNoteHTML(rec)}
       <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Codes billed at ${esc(rec.label)}</summary>${chgCPTTableHTML(s.cpt, meta.descs || {}, 40)}</details>
     </section>`;
 }
@@ -5991,6 +6027,7 @@ async function exportClinicExcel() {
     const lvRow = (label, when, em) => { const est = em.est, hi = (em.lvl['99214'] || 0) + (em.lvl['99215'] || 0); return [label, when, ...EM_ALL.map((c) => XL.n(em.lvl[c] || 0)), XL.n(em.new), XL.n(em.est), XL.d(xlAvgLevel(em)), XL.p(est ? hi / est : null)]; };
     add('Visit levels', [['Who', 'When', ...EM_ALL, 'New patients', 'Established patients', 'Average level', 'Established visits at level 4 or 5'], lvRow('All providers', bSpan, T.em), ...cper.quarters.map((q) => { const st = xlQuarterState(q, bm); return lvRow('All providers', xlQLabel(q) + (st.complete ? '' : ` (${st.text} months)`), chgEM(chgSum(recs.filter((r) => xlQ(r.period) === q)).cpt)); }), ...provs.filter((p) => p.x.em.new + p.x.em.est).map((p) => lvRow(p.name, bSpan, p.x.em))], [34, 26, ...EM_ALL.map(() => 9), 14, 18, 14, 26], 0);
     about.push(`Billing sheets (Providers, Codes, Visit levels) come from the provider RVU reports for ${bSpan}. ${bm.all.filter((m) => !bm.full.has(m)).length ? 'Not whole months: ' + bm.all.filter((m) => !bm.full.has(m)).map((m) => `${fmtMonth(m)} (${bm.why[m]})`).join('; ') + '.' : 'Every loaded month is a whole month.'}`, XL_COMPARE_NOTE, XL_BILL_NOTE);
+    const offHere = finClinicProviders(rec.code).filter((x) => x.hidden); if (offHere.length) about.push(`Not counted at this clinic: ${offHere.map((x) => `${x.name} (${volInt(x.enc)} encounters)`).join(', ')}. Meditech filed their charges under this clinic's location, but they are not part of the clinic, so they are left out of the provider, code and downstream sheets.`);
     const fs = chgSum(allHere.filter(chgIsFac)); if (fs.ch) about.push(`${finMoney(fs.ch)} of hospital facility charges on ${volInt(fs.enc)} cases were also billed at this location. They are the hospital's own billing and are not in the provider sheets.`);
   } else about.push('No provider RVU reports are loaded for this department, so there are no provider or code sheets.');
   /* ---- what the providers bring to the rest of the hospital ---- */
@@ -6658,6 +6695,7 @@ const actions = {
   'cpt-xlsx': () => exportCodesExcel(),
   'cpt-xlsx-dept': (el) => { const d = finDept(el.dataset.dept); ui.cptx = { recs: chgRecords().filter((r) => r.dept === el.dataset.dept && !chgIsFac(r)), fac: false, who: 'All providers', where: d ? d.label : '' }; exportCodesExcel(); },
   'fin-xlsx': () => exportClinicExcel(),
+  'fin-provs': (el) => openClinicProvidersModal(el.dataset.dept),
   'pw-goto': (el, e) => { if (e) e.preventDefault(); ui.bl.view = 'path'; if (location.hash === '#/reports/billing') rerender(); else location.hash = '#/reports/billing'; },
   'export-chg': () => exportCharges(),
   'fin-group': (el) => { ui.fin.group = el.dataset.v; rerender(); },
