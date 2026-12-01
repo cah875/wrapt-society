@@ -321,7 +321,8 @@ try {
       header('Cache-Control: no-store');
       /* Sent record by record as stored, so memory and time stay small however many reports are loaded.
          "users" is left out: password hashes never leave the server. */
-      echo '{"ok":true,"defaults":{"team":', $team, '},"data":{';
+      $people = json_encode(array_values(array_map(fn($x) => $x['name'], allUsers())), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);   // names only, so a task can go to anyone with a login
+      echo '{"ok":true,"defaults":{"team":', $team, ',"people":', $people, '},"data":{';
       $v = store()->streamAll(['users']);
       echo '},"version":', $v, '}';
       exit;

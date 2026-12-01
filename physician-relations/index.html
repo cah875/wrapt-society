@@ -73,7 +73,11 @@
   .userbox { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
   .userbox .who { color: var(--muted); font-size: 14px; margin-right: 6px; }
   @media (min-width: 1181px) { .nav a svg { display: none; } .nav a { padding: 0 11px; } .topbar-inner { gap: 16px; } }
-  @media (min-width: 1181px) and (max-width: 1300px) { .nav a { padding: 0 8px; font-size: 15px; } .userbox .who { display: none; } }
+  .userbox .assign b { font-weight: 700; }
+  #task-form .row2 { align-items: start; }
+  /* the bar is capped at 1320px however wide the window is, so Settings and Sign out are icons with tooltips on a desktop */
+  @media (min-width: 1181px) { .userbox .btn:not(.assign) span { display: none; } .userbox .who { display: none; } .nav a { padding: 0 9px; } }
+  @media (min-width: 1181px) and (max-width: 1300px) { .nav a { padding: 0 7px; font-size: 15px; } }
   @media (max-width: 1180px) {
     .topbar-inner { flex-wrap: wrap; height: auto; padding: 10px 16px 0; gap: 8px 12px; }
     .brand { flex: 1; } .brand img { height: 40px; }
@@ -539,9 +543,11 @@
         <a href="#/referrals" data-nav="referrals"><svg class="i"><use href="#i-route"/></svg>Referrals<span class="count" id="nav-ref-count" hidden></span></a>
         <a href="#/reports" data-nav="reports"><svg class="i"><use href="#i-chart"/></svg>Reports</a>
         <a href="#/followups" data-nav="followups"><svg class="i"><use href="#i-flag"/></svg>To-Do<span class="count" id="nav-fu-count" hidden></span></a>
+        <a href="#/alerts" data-nav="alerts"><svg class="i"><use href="#i-alert"/></svg>Alerts<span class="count" id="nav-al-count" hidden></span></a>
         <a href="#/activity" data-nav="activity"><svg class="i"><use href="#i-list"/></svg>Activity</a>
       </nav>
       <div class="userbox">
+        <button class="btn sm primary assign" type="button" data-act="task-add" title="Assign a task to anyone on the team"><svg class="i"><use href="#i-plus"/></svg><b>Assign Task</b></button>
         <span class="who" id="user-name"></span>
         <a class="btn sm" href="#/settings" data-nav="settings" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-settings"/></svg><span>Settings</span></a>
         <button class="btn sm" type="button" data-act="logout" title="Sign out" aria-label="Sign out"><svg class="i"><use href="#i-logout"/></svg><span>Sign out</span></button>
@@ -766,6 +772,7 @@ function toCSV(rows) {
                cannot run PHP. Records stay in this browser only — a
                preview mode.                                            */
 let db;
+let PEOPLE = [];   // names of everyone with a login, from the server; the task form offers them all
 let MODE = 'local';
 let serverVersion = 0;
 let snapshot = {};          // server mode: last known state, used to work out what changed
@@ -870,7 +877,7 @@ function loadDB() {
 
 // Server mode: turn the raw record lists from api.php into the db object.
 function dbFromServer(res) {
-  const d = res.data || {};
+  const d = res.data || {}; PEOPLE = (res.defaults && res.defaults.people) || [];
   const settingsRow = (d.settings || []).find((s) => s.id === 'main') || {};
   const out = normalizeDB({
     settings: Object.assign({ team: (res.defaults && res.defaults.team) || [] }, settingsRow),
@@ -1059,7 +1066,7 @@ function showApp() {
   $('#boot').hidden = true;
   $('#login').hidden = true;
   $('#app').hidden = false;
-  $('#user-name').textContent = session.name;
+  $('#user-name').textContent = session.name; { const so = document.querySelector('.userbox [data-act=logout]'); if (so) so.title = `Sign out (${session.name})`; }
   try { repairMeditechData(); } catch (e) { console.error('repair', e); }
   if (!location.hash || location.hash === '#' || location.hash === '#/') location.hash = '#/home';
   else route();
@@ -1210,21 +1217,35 @@ function taskLink(t) {
   if (t.referralId) { const r = getRef(t.referralId); if (r) return `<a href="#/referral/${r.id}">Referral · patient ${esc(r.mrn)}</a>`; }
   return '';
 }
+/* who a task can go to: the team list plus everyone with a login, whether or not they are on the contact list */
+function taskPeople() { const all = [...db.settings.team, ...PEOPLE, ...((session && session.users) || []).map((u) => u.name), ...(MODE === 'server' ? [] : CONFIG.users.map((u) => u.name))]; return [...new Set(all.map((n) => String(n || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)); }
+/* A task can stand alone or be about a physician or a clinic. The optional "About" box offers both by name. */
+function taskAboutOptions() { return [...db.physicians.map((p) => ({ label: physName(p), physicianId: p.id })), ...db.clinics.map((k) => ({ label: `${k.name} (clinic)`, clinicId: k.id }))].sort((a, b) => a.label.localeCompare(b.label)); }
+function taskAboutRead(f) {
+  const inp = f.querySelector('[name=about]'); if (!inp) return { physicianId: f.dataset.pid || '', clinicId: f.dataset.cid || '' };
+  const v = inp.value.trim(); if (!v) return { physicianId: '', clinicId: '' };
+  const hit = taskAboutOptions().find((o) => o.label.toLowerCase() === v.toLowerCase());
+  if (!hit) { toast('Pick the physician or clinic from the list, or leave that box empty.', 'err'); inp.focus(); return null; }
+  return { physicianId: hit.physicianId || '', clinicId: hit.clinicId || '' };
+}
 function taskFormHTML(t, ctx) {
   t = t || {}; ctx = ctx || {};
-  const team = db.settings.team.slice(); const cur = t.assignedTo || ''; if (cur && !team.includes(cur)) team.push(cur);
+  const team = taskPeople(); const cur = t.assignedTo || ''; if (cur && !team.includes(cur)) team.push(cur);
+  const fixed = !!(ctx.physicianId || ctx.clinicId || ctx.referralId || t.referralId);   // opened from a physician, clinic or referral page
   const linked = t.physicianId || ctx.physicianId ? getPhys(t.physicianId || ctx.physicianId) : null;
   const linkedRef = t.referralId || ctx.referralId ? getRef(t.referralId || ctx.referralId) : null;
   const linkedClinic = t.clinicId || ctx.clinicId ? getClinic(t.clinicId || ctx.clinicId) : null;
+  const about = linked ? physName(linked) : linkedClinic ? `${linkedClinic.name} (clinic)` : '';
   return `<form class="form" id="task-form" data-pid="${esc(t.physicianId || ctx.physicianId || '')}" data-rid="${esc(t.referralId || ctx.referralId || '')}" data-cid="${esc(t.clinicId || ctx.clinicId || '')}">
-    <label><span class="req">What needs to be done?</span><input name="title" required value="${esc(t.title || '')}" placeholder="e.g. Call Dr. Glassman's office about block time"></label>
+    <label><span class="req">What needs to be done?</span><input name="title" required value="${esc(t.title || '')}" placeholder="e.g. Pull the October block schedule for Thursday's meeting"></label>
     <div class="row2">
       <label><span class="req">Assign to</span><select name="assignedTo" required><option value="">Choose…</option>${team.map((n) => `<option ${n === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
       <div class="field"><label for="task-due"><span class="field-label">Due date <span class="help">(optional)</span></span></label><input type="date" id="task-due" name="dueDate" value="${esc(t.dueDate || '')}">
         <div class="quick">${[[1, 'Tomorrow'], [3, 'In 3 days'], [7, 'In 1 week'], [14, 'In 2 weeks']].map(([d, l]) => `<button type="button" class="btn" data-act="task-quick" data-days="${d}">${l}</button>`).join('')}</div></div>
     </div>
     <label><span>Details <span class="help">(optional)</span></span><textarea name="details" rows="3">${esc(t.details || '')}</textarea></label>
-    ${linked ? `<p class="help" style="margin:0">Linked to <b>${esc(physName(linked))}</b>.</p>` : linkedRef ? `<p class="help" style="margin:0">Linked to <b>referral for patient ${esc(linkedRef.mrn)}</b>.</p>` : linkedClinic ? `<p class="help" style="margin:0">Linked to <b>${esc(linkedClinic.name)}</b>.</p>` : ''}
+    ${fixed ? (linked ? `<p class="help" style="margin:0">Linked to <b>${esc(physName(linked))}</b>.</p>` : linkedRef ? `<p class="help" style="margin:0">Linked to <b>referral for patient ${esc(linkedRef.mrn)}</b>.</p>` : linkedClinic ? `<p class="help" style="margin:0">Linked to <b>${esc(linkedClinic.name)}</b>.</p>` : '')
+      : `<label><span>About a physician or clinic <span class="help">(optional)</span></span><input name="about" list="task-about-list" autocomplete="off" value="${esc(about)}" placeholder="Leave empty if it is not about one; or start typing a name"></label><datalist id="task-about-list">${taskAboutOptions().map((o) => `<option value="${esc(o.label)}"></option>`).join('')}</datalist>`}
     ${MODE === 'server' ? '<p class="help" style="margin:0">The person you assign it to gets an email right away.</p>' : ''}
   </form>`;
 }
@@ -1360,6 +1381,7 @@ function route() {
       break;
     }
     case 'followups': main.innerHTML = viewFollowups(); break;
+    case 'alerts': main.innerHTML = viewAlerts(); break;
     case 'clinics': main.innerHTML = viewClinics(); break;
     case 'clinic': {
       const k = getClinic(parts[1]);
@@ -1392,6 +1414,7 @@ function updateNavCount() {
   const m = db.referrals.filter((r) => refStatus(r) === 'risk').length;
   const el2 = $('#nav-ref-count');
   el2.hidden = !m; el2.textContent = m;
+  const el3 = $('#nav-al-count'); if (el3) { let k = 0; try { k = alertsAll().open; } catch (e) { console.error('alerts', e); } el3.hidden = !k; el3.textContent = k; }
 }
 window.addEventListener('hashchange', routeSafe);
 document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target && e.target.id === 'patient-mrn') { e.preventDefault(); actions['patient-go'](e.target, e); } });
@@ -1513,6 +1536,100 @@ function viewHome() {
       }).join('')}</ul>` : '<p class="empty">No contacts have been logged yet.</p>'}
     </section>`;
 }
+/* ===================== Alerts: providers whose volume has dropped =====================
+   Each provider is measured against their own recent past: the latest whole month against the average of the three whole
+   months before it. Imaging counts exams ordered, leaving out X-rays (and C-arm time logged during procedures, which is not a
+   referral). Surgery counts procedure cases. The thresholds and the smallest average worth flagging are set in Settings. */
+const ALERT_DEFAULTS = { img: 25, imgMin: 5, surg: 10, surgMin: 4 };
+function alertCfg() { const a = (db.settings || {}).alerts || {}, n = (v, d, hi) => { const x = Math.round(num(v)); return x >= 1 && x <= hi ? x : d; }; return { img: n(a.img, ALERT_DEFAULTS.img, 95), imgMin: n(a.imgMin, ALERT_DEFAULTS.imgMin, 500), surg: n(a.surg, ALERT_DEFAULTS.surg, 95), surgMin: n(a.surgMin, ALERT_DEFAULTS.surgMin, 500) }; }
+const alertMonthEnd = (ym) => new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate();
+const alertPrevMonth = (ym) => { const d = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+/* The latest whole month in the data and the three before it, or null when there are not yet four whole months. */
+function alertWindow(months, asOf) {
+  const all = [...new Set(months)].sort(); if (!all.length) return null;
+  const whole = all.filter((m) => !asOf || m < asOf.slice(0, 7) || (m === asOf.slice(0, 7) && +asOf.slice(8, 10) >= alertMonthEnd(m) - 1));
+  const latest = whole[whole.length - 1]; if (!latest) return { short: true, have: 0 };
+  const base = [alertPrevMonth(alertPrevMonth(alertPrevMonth(latest))), alertPrevMonth(alertPrevMonth(latest)), alertPrevMonth(latest)];
+  if (base[0] < all[0]) return { short: true, have: whole.length, latest };
+  return { latest, base, part: all.filter((m) => m > latest) };
+}
+function alertBuild(kind) {
+  const cfg = alertCfg(), pct = kind === 'img' ? cfg.img : cfg.surg, min = kind === 'img' ? cfg.imgMin : cfg.surgMin, rows = [];
+  const recs = kind === 'img' ? imgRecords() : volRecords(); if (!recs.length) return { kind, none: true, rows };
+  const months = kind === 'img' ? imgMonths() : recs.flatMap((r) => r.series.filter((s) => s.period && s.period[5] !== 'W').map((s) => s.period.slice(0, 7)));
+  const asOf = kind === 'img' ? ((imgMeta() || {}).asOf || '') : ((volAsOf() || {}).date || '');
+  const win = alertWindow(months, asOf); if (!win || win.short) return { kind, short: true, win, rows };
+  const want = new Set([win.latest, ...win.base]);
+  recs.forEach((rec) => {
+    const by = {};
+    if (kind === 'img') rec.series.forEach((e) => { if (e.m === 'X-Ray' || e.m === IMG_GUIDE || !want.has(e.p)) return; by[e.p] = (by[e.p] || 0) + imgN(e); });
+    else rec.series.forEach((s) => { if (!s.period || s.period[5] === 'W') return; const m = s.period.slice(0, 7); if (want.has(m)) by[m] = (by[m] || 0) + num(s.cases); });
+    const hist = win.base.map((m) => by[m] || 0), avg = (hist[0] + hist[1] + hist[2]) / 3, cur = by[win.latest] || 0;
+    if (avg < min || cur > avg * (1 - pct / 100)) return;
+    if (kind === 'img' && imgIsTestName(imgNameParts(rec.referrer))) return;
+    const p = kind === 'img' ? imgPhysician(rec) : volPhysician(rec);
+    rows.push({ kind, id: rec.id, key: `${kind}|${rec.id}|${win.latest}`, name: kind === 'img' ? imgDisplayName(rec) : volDisplayName(rec), p, sub: p ? [p.specialty, p.practice].filter(Boolean).join(' · ') : (kind === 'surg' ? volSpecialty(rec) : ''), hist, avg, cur, drop: avg - cur, pct: (cur - avg) / avg, href: (kind === 'img' ? '#/reports/imaging/' : '#/reports/surgeons/') + encodeURIComponent(rec.id) });
+  });
+  rows.sort((a, b) => b.drop - a.drop);
+  return { kind, win, rows, pct, min };
+}
+let alertMemo = null;
+function alertsAll() {
+  const seen = (db.settings || {}).alertSeen || {}, sig = [(db.imaging || []).length, (db.volumes || []).length, db.physicians.length, JSON.stringify(alertCfg()), todayISO()].join('|');
+  if (!alertMemo || alertMemo.sig !== sig || alertMemo.img0 !== db.imaging || alertMemo.vol0 !== db.volumes) {
+    const safe = (k) => { try { return alertBuild(k); } catch (e) { console.error('alerts', k, e); return { kind: k, none: true, rows: [], failed: true }; } };
+    alertMemo = { sig, img0: db.imaging, vol0: db.volumes, img: safe('img'), surg: safe('surg') };
+  }
+  const part = (a) => ({ ...a, open: a.rows.filter((r) => !seen[r.key]), done: a.rows.filter((r) => seen[r.key]) });
+  const img = part(alertMemo.img), surg = part(alertMemo.surg);
+  return { img, surg, open: img.open.length + surg.open.length };
+}
+const alertSpan = (win) => `${fmtMonth(win.base[0]).replace(/ \d{4}$/, win.base[0].slice(0, 4) === win.base[2].slice(0, 4) ? '' : '$&')} to ${fmtMonth(win.base[2])}`;
+function alertTableHTML(a, list, reviewed) {
+  const what = a.kind === 'img' ? 'imaging referrals' : 'surgical cases', seen = db.settings.alertSeen || {};
+  const mo = (m) => fmtMonth(m).replace(/ \d{4}$/, '');
+  return `<div class="table-wrap"><table class="breakdown bill tight" data-nosort>
+      <thead><tr><th>${a.kind === 'img' ? 'Referring provider' : 'Surgeon'}</th>${a.win.base.map((m) => `<th class="num">${mo(m)}</th>`).join('')}<th class="num" style="white-space:normal">3-month average</th><th class="num">${mo(a.win.latest)}</th><th class="num">Change</th><th></th></tr></thead>
+      <tbody>${list.map((r) => { const title = `Check in with ${r.name}: ${what} down ${Math.round(-r.pct * 100)}% in ${fmtMonth(a.win.latest)}`; return `<tr>
+        <td>${r.p ? `<a href="#/physician/${r.p.id}"><b>${esc(r.name)}</b></a>` : `<b>${esc(r.name)}</b>`}<div class="sub">${esc(r.sub || (r.p ? '' : 'not in the physician list'))}${reviewed && seen[r.key] ? `${r.sub ? ' · ' : ''}reviewed by ${esc(seen[r.key].by || '')} ${fmtDate(seen[r.key].at)}` : ''}</div></td>
+        ${r.hist.map((v) => `<td class="num muted">${volInt(v)}</td>`).join('')}<td class="num">${r.avg.toFixed(1)}</td><td class="num"><b>${volInt(r.cur)}</b></td>
+        <td class="num vol-down nowrap"><b>${Math.round(r.pct * 100)}%</b><div class="sub">${volSigned(Math.round((r.cur - r.avg) * 10) / 10, (v) => (v % 1 ? v.toFixed(1) : volInt(v)))} a month</div></td>
+        <td class="nowrap no-print" style="text-align:right"><a class="btn sm" href="${r.href}">Open report</a> <button class="btn sm" data-act="task-add" data-pid="${r.p ? r.p.id : ''}" data-title="${esc(title)}">${ico('i-flag', 'sm')}Assign a task</button> ${reviewed ? `<button class="btn sm link" data-act="alert-unseen" data-k="${esc(r.key)}">Put back</button>` : `<button class="btn sm link" data-act="alert-seen" data-k="${esc(r.key)}">Mark reviewed</button>`}</td></tr>`; }).join('')}</tbody></table></div>`;
+}
+function alertSectionHTML(a) {
+  const img = a.kind === 'img', noun = img ? 'imaging exams ordered' : 'surgical cases', unit = img ? 'exams' : 'cases';
+  if (a.none) return `<section class="card empty"><p style="margin:0">${a.failed ? 'These alerts could not be worked out from the data loaded.' : img ? 'No imaging referral data has been loaded yet. Upload the imaging export under Reports, Imaging referrals.' : 'No surgical volume data has been loaded yet. Upload the surgeon scorecard under Reports, Surgical volume.'}</p></section>`;
+  if (a.short) return `<section class="card empty"><p style="margin:0">These alerts need four whole months of ${img ? 'imaging' : 'surgical volume'} data: the latest month and the three before it.${a.win && a.win.have ? ` ${a.win.have} whole month${a.win.have === 1 ? ' is' : 's are'} loaded so far.` : ''}</p></section>`;
+  const rule = `<p class="small muted" style="margin:0 0 12px"><b>${fmtMonth(a.win.latest)}</b> against each provider's average for <b>${alertSpan(a.win)}</b>. Shown when ${noun} fell <b>${a.pct}% or more</b> below that average and the average was at least ${a.min} ${unit} a month.${img ? ' X-rays and C-arm time logged during procedures are left out.' : ''}${a.win.part.length ? ` ${a.win.part.map(fmtMonth).join(', ')} is not a whole month yet, so it is not used.` : ''} ${isAdmin() ? '<a href="#/settings" data-act="alert-settings">Change the thresholds</a>' : ''}</p>`;
+  return `<section class="card"><div class="card-head"><h2>${img ? 'Imaging referrals down' : 'Surgical volume down'}</h2><span class="hint">${a.open.length} to review${a.done.length ? ` · ${a.done.length} reviewed` : ''}</span></div>
+      ${rule}
+      ${a.open.length ? alertTableHTML(a, a.open, false) : `<p class="empty" style="margin:0">${a.done.length ? 'Everything here has been reviewed.' : `No ${img ? 'referring provider' : 'surgeon'} dropped ${a.pct}% or more in ${fmtMonth(a.win.latest)}.`}</p>`}
+      ${a.done.length ? `<details style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Reviewed (${a.done.length})</summary><div style="margin-top:10px">${alertTableHTML(a, a.done, true)}</div></details>` : ''}
+    </section>`;
+}
+function viewAlerts() {
+  const A = alertsAll(), cfg = alertCfg(), say = (a, word) => (a.none ? 'no data loaded yet' : a.short ? 'needs four whole months of data' : `${a.open.length} ${word}${a.open.length === 1 ? '' : 's'} down ${a.pct}% or more`);
+  const defs = [['img', 'Imaging Referrals', 'i-search', say(A.img, 'referring provider')], ['surg', 'Surgical Volume', 'i-chart', say(A.surg, 'surgeon')]];
+  const lost = (a) => a.open.reduce((t, r) => t + r.drop, 0);
+  return `<div class="page-head"><div><h1>Alerts</h1><p class="lead">Providers whose volume fell against their own last three months.</p></div><div class="actions no-print"><button class="btn" data-act="print">${ico('i-print')}Print</button></div></div>
+    <div class="kpis" style="margin-bottom:6px">
+      <div class="kpi ${A.img.open.length ? 'red' : ''}"><div class="label">Imaging referral alerts</div><div class="value">${A.img.rows ? A.img.open.length : '—'}</div><span class="small">${A.img.open.length ? `about ${volInt(lost(A.img))} fewer exams a month` : A.img.win && !A.img.short ? `none in ${fmtMonth(A.img.win.latest)}` : ''}</span></div>
+      <div class="kpi ${A.surg.open.length ? 'red' : ''}"><div class="label">Surgical volume alerts</div><div class="value">${A.surg.rows ? A.surg.open.length : '—'}</div><span class="small">${A.surg.open.length ? `about ${volInt(lost(A.surg))} fewer cases a month` : A.surg.win && !A.surg.short ? `none in ${fmtMonth(A.surg.win.latest)}` : ''}</span></div>
+      <div class="kpi"><div class="label">The rule</div><div class="value" style="font-size:18px;line-height:1.35;margin-top:6px">Imaging down ${cfg.img}% · Surgery down ${cfg.surg}%</div><span class="small">latest whole month against the average of the three before it</span></div>
+    </div>
+    ${secTabsHTML('alerts', defs)}
+    ${secPane('alerts', defs, 'img', alertSectionHTML(A.img))}
+    ${secPane('alerts', defs, 'surg', alertSectionHTML(A.surg))}`;
+}
+function alertSettingsHTML() {
+  const c = alertCfg(), f = (k, label, max, unit) => `<label class="field" style="max-width:420px"><span class="field-label">${label}</span><span style="display:flex;align-items:center;gap:8px"><input type="number" min="1" max="${max}" value="${c[k]}" data-change="alert-cfg" data-k="${k}" style="max-width:120px"><span class="muted">${unit}</span></span></label>`;
+  return `<h3 style="margin:22px 0 6px">Volume alerts</h3>
+        <p class="help" style="margin:0 0 10px">The Alerts page compares each provider's latest whole month with the average of their three whole months before it. X-rays are left out of imaging.</p>
+        ${f('img', 'Flag imaging referrals when they fall by', 95, '% or more')}
+        ${f('imgMin', 'Only for providers who averaged at least', 500, 'imaging exams a month')}
+        ${f('surg', 'Flag surgical volume when it falls by', 95, '% or more')}
+        ${f('surgMin', 'Only for surgeons who averaged at least', 500, 'cases a month')}`;
+}
 /* One sentence for the top of Home: what is waiting on the team today. */
 function homeLine() {
   const fus = openFollowups(), over = fus.filter((c) => fuState(c) === 'over').length, risk = db.referrals.filter((r) => refStatus(r) === 'risk').length;
@@ -1520,6 +1637,8 @@ function homeLine() {
   if (risk) bits.push(`<b>${risk}</b> referral${risk === 1 ? '' : 's'} at risk`);
   if (over) bits.push(`<b>${over}</b> overdue follow-up${over === 1 ? '' : 's'}`);
   if (mine) bits.push(`<b>${mine}</b> open task${mine === 1 ? '' : 's'} for you`);
+  let al = 0; try { al = alertsAll().open; } catch (e) { console.error('alerts', e); }
+  if (al) bits.push(`<a href="#/alerts" style="color:inherit;text-decoration:underline"><b>${al}</b> volume alert${al === 1 ? '' : 's'}</a>`);
   return bits.length ? `Waiting on the team today: ${bits.join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : 'Nothing is overdue and no referrals are at risk today.';
 }
 /* Headline tiles for Home, one for each report that has data loaded. Each is wrapped so a problem in one report never blanks the page. */
@@ -3306,6 +3425,7 @@ function viewSettings() {
         <label class="field" style="max-width:320px"><span class="field-label">Sign people out after this many minutes without activity</span><input type="number" min="15" max="1440" step="15" value="${esc(db.settings.idleMinutes)}" data-change="idle-minutes"></label>
         <p class="help">${db.settings.idleMinutes >= 60 ? `${Math.round(db.settings.idleMinutes / 60 * 10) / 10} hour${db.settings.idleMinutes === 60 ? '' : 's'}` : `${db.settings.idleMinutes} minutes`} of no mouse, keyboard or touch. Applies to everyone. Shared or public computers call for a shorter time.</p>` : ''}
         <p class="help" style="margin-top:10px">A referral is also flagged when an appointment date passes without being marked as seen.</p>
+        ${alertSettingsHTML()}
       </section>`)}
     ${secPane('set', setDefs, 'data', `<section class="card">
         <h2>Backups &amp; downloads</h2>
@@ -6531,16 +6651,16 @@ const actions = {
   'fu-view': (el) => { ui.fu.view = el.dataset.view; rerender(); },
   'task-tab': (el) => { ui.fu.ttab = el.dataset.tab; rerender(); },
   'task-quick': (el) => { const inp = el.closest('form').querySelector('[name=dueDate]'); inp.value = addDays(todayISO(), +el.dataset.days); },
-  'task-add': (el) => openModal({ title: 'Assign a task', body: taskFormHTML(null, { physicianId: el.dataset.pid, referralId: el.dataset.rid, clinicId: el.dataset.cid }), submitLabel: 'Assign task', onSubmit: async () => {
-    const f = $('#task-form'); if (!f.reportValidity()) return false; const fd = new FormData(f);
-    const t = { id: uid(), title: String(fd.get('title')).trim(), details: String(fd.get('details') || '').trim(), assignedTo: fd.get('assignedTo'), assignedBy: session.name, dueDate: fd.get('dueDate') || '', physicianId: f.dataset.pid || '', referralId: f.dataset.rid || '', clinicId: f.dataset.cid || '', done: false, createdAt: nowISO() };
+  'task-add': (el) => openModal({ title: 'Assign a task', body: el.dataset.title !== undefined ? taskFormHTML({ title: el.dataset.title, physicianId: el.dataset.pid || '' }) : taskFormHTML(null, { physicianId: el.dataset.pid, referralId: el.dataset.rid, clinicId: el.dataset.cid }), submitLabel: 'Assign task', onSubmit: async () => {
+    const f = $('#task-form'); if (!f.reportValidity()) return false; const fd = new FormData(f), about = taskAboutRead(f); if (!about) return false;
+    const t = { id: uid(), title: String(fd.get('title')).trim(), details: String(fd.get('details') || '').trim(), assignedTo: fd.get('assignedTo'), assignedBy: session.name, dueDate: fd.get('dueDate') || '', physicianId: about.physicianId, referralId: f.dataset.rid || '', clinicId: about.clinicId, done: false, createdAt: nowISO() };
     db.tasks.push(t); saveDB(); toast(`Task assigned to ${t.assignedTo}`); rerender();
     if (t.assignedTo !== session.name) { await pushOps(); notifyTask(t, 'assigned'); }
     return true;
   } }),
   'task-edit': (el) => { const t = getTask(el.dataset.id); openModal({ title: 'Edit task', body: taskFormHTML(t), submitLabel: 'Save changes', onSubmit: async () => {
-    const f = $('#task-form'); if (!f.reportValidity()) return false; const fd = new FormData(f); const before = t.assignedTo;
-    Object.assign(t, { title: String(fd.get('title')).trim(), details: String(fd.get('details') || '').trim(), assignedTo: fd.get('assignedTo'), dueDate: fd.get('dueDate') || '', updatedAt: nowISO(), updatedBy: session.name });
+    const f = $('#task-form'); if (!f.reportValidity()) return false; const fd = new FormData(f); const before = t.assignedTo, about = taskAboutRead(f); if (!about) return false;
+    Object.assign(t, { title: String(fd.get('title')).trim(), details: String(fd.get('details') || '').trim(), assignedTo: fd.get('assignedTo'), dueDate: fd.get('dueDate') || '', ...(f.querySelector('[name=about]') ? { physicianId: about.physicianId, clinicId: about.clinicId } : {}), updatedAt: nowISO(), updatedBy: session.name });
     saveDB(); toast('Saved'); rerender();
     if (t.assignedTo !== before && t.assignedTo !== session.name) { await pushOps(); notifyTask(t, 'assigned'); }
     return true;
@@ -6724,6 +6844,9 @@ const actions = {
   'cpt-xlsx-dept': (el) => { const d = finDept(el.dataset.dept); ui.cptx = { recs: chgRecords().filter((r) => r.dept === el.dataset.dept && !chgIsFac(r)), fac: false, who: 'All providers', where: d ? d.label : '' }; exportCodesExcel(); },
   'fin-xlsx': () => exportClinicExcel(),
   'fin-provs': (el) => openClinicProvidersModal(el.dataset.dept),
+  'alert-settings': (el, e) => { if (e) e.preventDefault(); ui.sec.set = 'alerts'; if (location.hash === '#/settings') rerender(); else location.hash = '#/settings'; },
+  'alert-seen': (el) => { const seen = db.settings.alertSeen = db.settings.alertSeen || {}, A = alertsAll(), live = new Set([...A.img.rows, ...A.surg.rows].map((r) => r.key)); Object.keys(seen).forEach((k) => { if (!live.has(k)) delete seen[k]; }); seen[el.dataset.k] = { by: session.name, at: todayISO() }; saveDB(); rerender(); },
+  'alert-unseen': (el) => { if (db.settings.alertSeen) delete db.settings.alertSeen[el.dataset.k]; saveDB(); rerender(); },
   'pw-goto': (el, e) => { if (e) e.preventDefault(); ui.bl.view = 'path'; if (location.hash === '#/reports/billing') rerender(); else location.hash = '#/reports/billing'; },
   'export-chg': () => exportCharges(),
   'fin-group': (el) => { ui.fin.group = el.dataset.v; rerender(); },
@@ -6997,6 +7120,7 @@ document.addEventListener('change', (e) => {
     case 'fin-code': { (ui.fin.code || (ui.fin.code = {}))[t.dataset.k] = t.value; updateFinCoding(); break; }
     case 'bl-month': { ui.bl.month = t.value; ui.bl.showAll = false; rerender(); break; }
     case 'idle-minutes': { const v = Math.min(1440, Math.max(15, Math.round(num(t.value)) || 240)); db.settings.idleMinutes = v; t.value = v; saveDB(); toast('Saved'); rerender(); break; }
+    case 'alert-cfg': { const a = db.settings.alerts = Object.assign({}, alertCfg(), db.settings.alerts || {}), k = t.dataset.k, v = Math.round(num(t.value)); a[k] = v >= 1 && v <= +t.max ? v : ALERT_DEFAULTS[k]; t.value = a[k]; saveDB(); toast('Saved'); updateNavCount(); break; }
     case 'risk-days': { const v = Math.max(1, Math.round(num(t.value)) || 14); db.settings.riskDays = v; t.value = v; saveDB(); toast('Saved'); updateNavCount(); break; }
     case 'team-name': { const v = t.value.trim(); if (v) { db.settings.team[+t.dataset.i] = v; saveDB(); toast('Saved'); } break; }
   }

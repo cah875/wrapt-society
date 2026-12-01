@@ -218,3 +218,16 @@ Meditech files a charge under the location where it was entered, so a provider f
 ## Modifier 25
 
 The RVU report's CPT Modifiers and HCPCS Modifiers columns are read at upload, and units billed with modifier 25 are kept by code for each provider, location and month. The headline everywhere is **office visits (99202 to 99215) billed with modifier 25, out of all office visits**. It shows as a tile and a sortable column on Provider billing (by provider and by location), a tile on each clinic's Provider Impact tab and each physician's Scorecard, a column on every code table and Codes window, a line under What stands out on the clinic overview, and in both Excel exports (a Modifier 25 sheet in the clinic workbook, plus columns on the provider, code and by-quarter and by-month sheets). Months uploaded before this version have no modifier counts: upload each month's RVU report once more to fill them in. Until then those months show a dash and are left out of the share.
+
+## Alerts
+
+**Alerts** in the top bar lists providers whose volume has dropped, with a count beside the word. Each provider is measured against their own recent past: the latest whole month against the average of the three whole months before it.
+
+- **Imaging referrals**: flagged when exams ordered fall 25% or more below that average. X-rays are left out, as is C-arm time logged during procedures.
+- **Surgical volume**: flagged when procedure cases fall 10% or more below that average.
+
+A month still in progress is never used. Providers with very small volumes are left out so one missing exam does not raise an alert (an average of at least 5 exams or 4 cases a month). All four numbers are set in Settings, Alerts & Sign-out, and apply to everyone. Each row shows the three months, the average, the latest month and the change, with **Open report**, **Assign a task** (the task title is filled in) and **Mark reviewed**, which moves the row to a Reviewed list until the next month's data arrives. Alerts need four whole months of data loaded.
+
+## Tasks for anyone
+
+**Assign Task** in the top bar opens the task form from any page. A task no longer needs a physician or a clinic: the "About a physician or clinic" box is optional. "Assign to" lists everyone with a login as well as the team list, so a task can go to a user who is not on the contact list. This needs the updated `api.php`, which sends the names of people with logins along with the data.
