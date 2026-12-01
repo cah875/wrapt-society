@@ -290,6 +290,7 @@
   @media print { .hero { background: none; color: var(--text); box-shadow: none; padding: 0; } .hero h1, .hero p, .hero-kicker { color: var(--text); } }
   .tip { display: inline-grid; place-items: center; width: 17px; height: 17px; margin-left: 6px; border-radius: 50%; border: 1.5px solid currentColor; font: italic 700 11px/1 Georgia, serif; text-transform: none; letter-spacing: 0; opacity: .5; cursor: help; vertical-align: 1px; flex: none; }
   .tip::before { content: 'i'; }
+  table.bill th .tip { width: 15px; height: 15px; margin-left: 3px; font-size: 10px; }
   .tip:hover, .tip:focus-visible { opacity: 1; color: var(--teal); outline: none; }
   .tip-box { position: fixed; z-index: 500; display: none; pointer-events: none; max-width: 320px; padding: 12px 14px; border-radius: 10px; background: #1f2b33; color: #fff; font-size: 14px; line-height: 1.45; font-weight: 400; text-transform: none; letter-spacing: 0; box-shadow: 0 8px 24px rgba(0,0,0,.28); }
   .tip-box b { display: block; margin-bottom: 4px; font-size: 14.5px; }
@@ -4614,6 +4615,7 @@ const BILL_TERMS = [
   ['Medicare value', 'What Medicare\'s fee schedule pays for the code, as carried in Meditech (the report\'s "Full RVU" column). Commercial plans usually pay more and Medicaid less.'],
   ['Final coded', 'The account\'s coding status in Meditech was Final when the report was run, meaning coding was finished and the codes shown are the ones that went out. Lines on accounts still on hold or in process can change. A payer lowering a level after the claim is sent does not show here; that appears as a lower payment.'],
   ['Encounter', 'One patient account on one date of service.'],
+  ['Modifier 25', 'Added to an office visit code when the visit was a separate, significant service on a day a procedure or preventive visit was also billed, so both are paid. Shown as office visits (99202 to 99215) billed with it, out of all office visits. High use draws payer audits; very low use can mean a billable visit went unbilled. The chart has to support it either way.'],
   ['Charges', 'List price billed for the services, before any insurer discount.'],
   ['Payments', 'Money posted so far to those accounts. Recent months keep collecting for weeks after the visit, so they look low at first. Payments post to the patient account, not to a single code, so they are shown by provider and location only. Hospital facility payments mostly land under "No performing provider".'],
   ['Followed to a procedure', 'A surgery, endoscopy or other procedure counted for a clinic provider because the same patient had a visit with that provider in the days before it (30, 60, 90 or 180, as chosen). It shows where a clinic\'s patients went next and what that was worth to the hospital. It is not proof of a referral: Meditech\'s RVU report does not record who sent the patient.'],
@@ -5115,10 +5117,10 @@ function rvuFixRow(row, nameIdx, width) {
 function chgParseReport(text, fileName) {
   const rows = parseCSV(text); if (rows.length < 2) throw new Error('the file is empty');
   const hdr = rows[0].map((h) => String(h || '').trim().toLowerCase()); const ix = (n) => hdr.indexOf(n);
-  const I = { acct: ix('account number'), date: ix('service date'), cpt: ix('cpt'), hcpcs: ix('hcpcs'), desc: ix('description'), qty: ix('qty'), w: ix('work rvu'), f: ix('full rvu'), perf: ix('performing provider'), att: ix('attending provider'), dept: ix('dept name'), loc: ix('visit location'), ch: ix('charge amt'), mod: ix('cpt modifiers'), cs: ix('coding status'), pch: ix('prof charge amt'), pay: ix('payment total'), adj: ix('adjustment total') };
+  const I = { acct: ix('account number'), date: ix('service date'), cpt: ix('cpt'), hcpcs: ix('hcpcs'), desc: ix('description'), qty: ix('qty'), w: ix('work rvu'), f: ix('full rvu'), perf: ix('performing provider'), att: ix('attending provider'), dept: ix('dept name'), loc: ix('visit location'), ch: ix('charge amt'), mod: ix('cpt modifiers'), hmod: ix('hcpcs modifiers'), cs: ix('coding status'), pch: ix('prof charge amt'), pay: ix('payment total'), adj: ix('adjustment total') };
   if (I.date < 0 || I.perf < 0 || (I.cpt < 0 && I.hcpcs < 0)) throw new Error('this is not the Performing Provider RVU report (it needs Service Date, Performing Provider and CPT columns)');
   const agg = new Map(), descs = {}, rates = {}, months = new Set(), nameIdx = ix('name'); let kept = 0, skipped = 0, noProv = 0, minD = '', maxD = '';
-  const r2 = (v) => Math.round(v * 100) / 100;
+  const r2 = (v) => Math.round(v * 100) / 100, hasMod = I.mod >= 0 || I.hmod >= 0;
   for (let r = 1; r < rows.length; r++) {
     const row = rvuFixRow(rows[r], nameIdx, hdr.length); if (!row || row.length < 5) continue; const g = (k) => (I[k] >= 0 ? String(row[I[k]] ?? '').trim() : '');
     const date = volCellDate(g('date')); if (!date) { skipped++; continue; }
@@ -5126,14 +5128,15 @@ function chgParseReport(text, fileName) {
     let prov = g('perf'), att = ''; if (!prov) { noProv++; prov = CHG_FAC; att = g('att'); }
     const loc = g('loc') || g('dept') || 'Unknown location';
     const key = `${prov}\u0001${loc}\u0001${period}\u0001${att}`;
-    let a = agg.get(key); if (!a) { a = { provider: prov, att, location: loc, period, nf: 0, emf: 0, emn: 0, st: {}, n: 0, q: 0, w: 0, f: 0, ch: 0, pch: 0, pay: 0, adj: 0, accts: new Set(), cpt: {} }; agg.set(key, a); }
+    let a = agg.get(key); if (!a) { a = { provider: prov, att, location: loc, period, nf: 0, emf: 0, emn: 0, st: {}, n: 0, q: 0, w: 0, f: 0, ch: 0, pch: 0, pay: 0, adj: 0, accts: new Set(), cpt: {}, m25: {} }; agg.set(key, a); }
     const qty = num(g('qty')) || 1, w = num(g('w')) * qty, fr = num(g('f')) * qty, ch = num(g('ch')), pch = num(g('pch')), pay = num(g('pay')), adj = num(g('adj'));
     a.n++; a.q += qty; a.w += w; a.f += fr; a.ch += ch; a.pch += pch; a.pay += pay; a.adj += adj; if (g('acct')) a.accts.add(g('acct') + '|' + date);
     if (I.cs >= 0) { const st = g('cs') || 'None', isEM = EM_ALL.includes(code); if (/^final$/i.test(st)) { a.nf++; if (isEM) a.emf++; } else a.st[st] = (a.st[st] || 0) + 1; if (isEM) a.emn++; }
     if (code) { const c = a.cpt[code] = a.cpt[code] || [0, 0, 0, 0, 0]; c[0]++; c[1] += qty; c[2] += w; c[3] += ch; c[4] += pay; if (!descs[code] && g('desc')) descs[code] = g('desc'); if (!rates[code] && num(g('f')) > 0 && !(I.mod >= 0 && g('mod'))) rates[code] = r2(num(g('f'))); }
+    if (code && hasMod && CHG_MOD25.test(g('mod') + ' ' + g('hmod'))) a.m25[code] = (a.m25[code] || 0) + qty;
     months.add(period); kept++; if (!minD || date < minD) minD = date; if (date > maxD) maxD = date;
   }
-  const records = [...agg.values()].map((a) => ({ id: chgId(a.att ? 'facility ' + a.att : a.provider, a.location, a.period), provider: a.provider, ...(a.att ? { att: a.att } : {}), location: a.location, dept: finLocDept(a.location), period: a.period, n: a.n, q: r2(a.q), w: r2(a.w), f: r2(a.f), ch: r2(a.ch), pch: r2(a.pch), pay: r2(a.pay), adj: r2(a.adj), enc: a.accts.size, ...(I.cs >= 0 ? { nf: a.nf, emf: a.emf, emn: a.emn, ...(Object.keys(a.st).length ? { st: a.st } : {}) } : {}), cpt: Object.fromEntries(Object.entries(a.cpt).map(([k, v]) => [k, v.map(r2)])) }));
+  const records = [...agg.values()].map((a) => ({ id: chgId(a.att ? 'facility ' + a.att : a.provider, a.location, a.period), provider: a.provider, ...(a.att ? { att: a.att } : {}), location: a.location, dept: finLocDept(a.location), period: a.period, n: a.n, q: r2(a.q), w: r2(a.w), f: r2(a.f), ch: r2(a.ch), pch: r2(a.pch), pay: r2(a.pay), adj: r2(a.adj), enc: a.accts.size, ...(I.cs >= 0 ? { nf: a.nf, emf: a.emf, emn: a.emn, ...(Object.keys(a.st).length ? { st: a.st } : {}) } : {}), cpt: Object.fromEntries(Object.entries(a.cpt).map(([k, v]) => [k, v.map(r2)])), ...(hasMod ? { m25c: a.m25 } : {}) }));
   return { records, descs, rates, months: [...months].sort(), kept, skipped, noProv, from: minD, asOf: maxD, total: rows.length - 1, source: `${fileName} (uploaded ${todayISO()})` };
 }
 function chgParseJSON(text) {
@@ -5209,9 +5212,19 @@ function exportCharges() {
   download(`provider-billing-${todayISO()}.json`, JSON.stringify({ app: 'nwsh-physician-relations', kind: 'provider-billing', exportedAt: nowISO(), exportedBy: session.name, meta: { months: meta.months || {}, asOf: meta.asOf || '', descs: meta.descs || {}, rates: meta.rates || {} }, records: chgRaw().map(({ physicianId, attPhysicianId, id, dept, ...r }) => r) }), 'application/json');
 }
 const EM_NEW = ['99202', '99203', '99204', '99205'], EM_EST = ['99211', '99212', '99213', '99214', '99215'], EM_ALL = [...EM_NEW, ...EM_EST];
+/* Modifier 25 marks an office visit as a separate, significant service on a day when a procedure or preventive visit was also
+   billed. Each record keeps units billed with it, by code (m25c); records uploaded before it was kept have no m25c at all.
+   The headline is office visits (99202 to 99215) billed with it, as a share of all office visits in the months that have it. */
+const CHG_MOD25 = /(^|[^0-9A-Za-z])25($|[^0-9A-Za-z])/;
+const chgM25Rate = (s) => (s.m25den ? s.m25em / s.m25den : null);
+const chgM25Pct = (s) => (s.m25den ? (s.m25em / s.m25den * 100).toFixed(1) + '%' : '—');
+function chgM25Cell(s) { return !s.m25has ? '<span class="muted" title="Modifier 25 was not kept when these months were uploaded">—</span>' : s.m25den ? `<b>${chgM25Pct(s)}</b><div class="sub" style="white-space:nowrap">${volInt(s.m25em)} of ${volInt(s.m25den)}</div>` : '<span class="muted">no office visits</span>'; }
+function chgM25Sub(s) { return !s.m25has ? 'upload the RVU reports again to see it' : `${volInt(s.m25em)} of ${volInt(s.m25den)} office visits${s.m25n > s.m25em ? ` · ${volInt(s.m25n)} lines in all` : ''}${s.m25miss ? ' · some months not kept' : ''}`; }
+function chgM25KpiHTML(s, size) { return `<div class="kpi"><div class="label">Office visits with modifier 25</div><div class="value" style="font-size:${size || 22}px">${s.m25has ? chgM25Pct(s) : '—'}</div><span class="small">${chgM25Sub(s)}</span></div>`; }
 function chgSum(recs) {
-  const s = { n: 0, q: 0, w: 0, f: 0, ch: 0, pch: 0, pay: 0, adj: 0, enc: 0, cpt: {}, provs: new Set(), locs: new Set(), nf: 0, kn: 0, emf: 0, emn: 0, st: {}, unk: 0 };
-  recs.forEach((r) => { if (r.nf === undefined) s.unk += r.n; else { s.nf += r.nf; s.kn += r.n; s.emf += r.emf || 0; s.emn += r.emn || 0; Object.entries(r.st || {}).forEach(([k, v]) => { s.st[k] = (s.st[k] || 0) + v; }); } s.n += r.n; s.q += r.q; s.w += r.w; s.f += r.f; s.ch += r.ch; s.pch += r.pch; s.pay += r.pay; s.adj += r.adj; s.enc += r.enc; s.provs.add(r.provider); s.locs.add(r.location); Object.entries(r.cpt || {}).forEach(([k, v]) => { const c = s.cpt[k] = s.cpt[k] || [0, 0, 0, 0, 0]; v.forEach((x, i) => { c[i] += x; }); }); });
+  const s = { m25: {}, m25q: {}, m25n: 0, m25em: 0, m25den: 0, m25miss: 0, m25has: false, n: 0, q: 0, w: 0, f: 0, ch: 0, pch: 0, pay: 0, adj: 0, enc: 0, cpt: {}, provs: new Set(), locs: new Set(), nf: 0, kn: 0, emf: 0, emn: 0, st: {}, unk: 0 };
+  recs.forEach((r) => { { let emU = 0; if (r.cpt) EM_ALL.forEach((c) => { if (r.cpt[c]) emU += r.cpt[c][1]; }); if (r.m25c) { s.m25has = true; s.m25den += emU; Object.entries(r.m25c).forEach(([c, v]) => { s.m25[c] = (s.m25[c] || 0) + v; s.m25n += v; if (EM_ALL.includes(c)) s.m25em += v; }); } else s.m25miss += emU; }
+    if (r.nf === undefined) s.unk += r.n; else { s.nf += r.nf; s.kn += r.n; s.emf += r.emf || 0; s.emn += r.emn || 0; Object.entries(r.st || {}).forEach(([k, v]) => { s.st[k] = (s.st[k] || 0) + v; }); } s.n += r.n; s.q += r.q; s.w += r.w; s.f += r.f; s.ch += r.ch; s.pch += r.pch; s.pay += r.pay; s.adj += r.adj; s.enc += r.enc; s.provs.add(r.provider); s.locs.add(r.location); Object.entries(r.cpt || {}).forEach(([k, v]) => { const c = s.cpt[k] = s.cpt[k] || [0, 0, 0, 0, 0]; v.forEach((x, i) => { c[i] += x; }); if (r.m25c) s.m25q[k] = (s.m25q[k] || 0) + v[1]; }); });
   return s;
 }
 /* One line saying how much of what is shown had finished coding when the report was run. `em` narrows it to office visits. */
@@ -5237,26 +5250,27 @@ function chgProviderTableHTML(recs, opts) {
   recs.forEach((r) => { (byProv[r.provider] = byProv[r.provider] || []).push(r); });
   const rows = Object.entries(byProv).map(([prov, rs]) => ({ prov, s: chgSum(rs), p: rs.find((r) => r.physicianId) ? getPhys(rs.find((r) => r.physicianId).physicianId) : chgMatchPhysician(prov), locs: [...new Set(rs.map((r) => r.location))] }));
   const sort = ui.bl.sort || 'w', dir = ui.bl.dir || -1;
-  rows.sort((a, b) => { const v = (x) => sort === 'name' ? x.prov : sort === 'enc' ? x.s.enc : sort === 'wenc' ? (x.s.enc ? x.s.w / x.s.enc : 0) : sort === 'ch' ? x.s.ch : sort === 'pct' ? (x.s.ch ? x.s.pay / x.s.ch : 0) : x.s.w; const va = v(a), vb = v(b); return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * dir; });
+  rows.sort((a, b) => { const v = (x) => sort === 'name' ? x.prov : sort === 'enc' ? x.s.enc : sort === 'wenc' ? (x.s.enc ? x.s.w / x.s.enc : 0) : sort === 'ch' ? x.s.ch : sort === 'pct' ? (x.s.ch ? x.s.pay / x.s.ch : 0) : sort === 'm25' ? (chgM25Rate(x.s) ?? -1) : x.s.w; const va = v(a), vb = v(b); return (typeof va === 'string' ? va.localeCompare(vb) : va - vb) * dir; });
   const th = (k, l, cls) => `<th class="${cls || ''}" data-act="bl-sort" data-k="${k}" style="cursor:pointer;white-space:nowrap">${l}${sort === k ? (dir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
   const shown = o.limit && !ui.bl.showAll ? rows.slice(0, o.limit) : rows;
   const descs = (chgMeta() || {}).descs || {};
   return `<div class="table-wrap"><table class="breakdown bill">
-      <thead><tr>${th('name', 'Provider')}${th('enc', 'Encounters', 'num')}${th('w', 'Work RVUs', 'num')}${th('wenc', 'wRVU / enc.', 'num')}<th>Office visit levels</th>${th('ch', 'Charges', 'num')}${th('pct', 'Collected', 'num')}<th></th></tr></thead>
+      <thead><tr>${th('name', 'Provider')}${th('enc', 'Encounters', 'num')}${th('w', 'Work RVUs', 'num')}${th('wenc', 'wRVU / enc.', 'num')}<th>Office visit levels</th>${th('m25', 'Mod. 25', 'num')}${th('ch', 'Charges', 'num')}${th('pct', 'Collected', 'num')}<th></th></tr></thead>
       <tbody>${shown.map((x) => { const em = chgEM(x.s.cpt); const top = Object.entries(x.s.cpt).sort((a, b) => b[1][1] - a[1][1])[0]; return `<tr>
         <td>${x.p ? `<a href="#/physician/${x.p.id}"><b>${esc(x.prov)}</b></a>` : `<b>${esc(x.prov)}</b>`}<div class="sub">${o.showLoc ? esc(shortText(x.locs.slice(0, 2).join(', '), 48)) + (x.locs.length > 2 ? ` +${x.locs.length - 2}` : '') : (top ? `top code ${esc(top[0])} · ${volInt(top[1][1])} · ${esc(shortText(descs[top[0]] || '', 24))}` : '')}</div></td>
         <td class="num">${volInt(x.s.enc)}</td><td class="num"><b>${x.s.w.toLocaleString(undefined, { maximumFractionDigits: 0 })}</b></td><td class="num">${x.s.enc ? (x.s.w / x.s.enc).toFixed(2) : '—'}</td>
-        <td style="min-width:185px">${chgEMBar(em)}${em.g0463 ? `<div class="sub" style="white-space:nowrap">${volInt(em.g0463)} facility fees (G0463)</div>` : ''}</td>
+        <td style="min-width:150px">${chgEMBar(em)}${em.g0463 ? `<div class="sub" style="white-space:nowrap">${volInt(em.g0463)} facility fees (G0463)</div>` : ''}</td>
+        <td class="num">${chgM25Cell(x.s)}</td>
         <td class="num">${finMoney(x.s.ch)}<div class="sub">${finMoney(x.s.pay)} paid</div></td><td class="num">${x.s.ch ? finPctText(finPct(x.s.pay, x.s.ch)) : '—'}</td>
         <td class="nowrap"><button class="btn sm" data-act="bl-cpt" data-prov="${esc(x.prov)}" data-loc="${esc(o.loc || '')}" data-dept="${esc(o.dept || '')}">Codes</button></td></tr>`; }).join('')}</tbody></table></div>
     ${o.limit && rows.length > o.limit && !ui.bl.showAll ? `<p style="margin:10px 0 0"><button class="btn sm" data-act="bl-show-all">Show all ${rows.length} providers</button></p>` : ''}`;
 }
-function chgCPTTableHTML(cpt, descs, limit) {
+function chgCPTTableHTML(cpt, descs, limit, m25, m25q) {
   const rows = Object.entries(cpt).map(([code, v]) => ({ code, n: v[0], q: v[1], w: v[2], ch: v[3] })).sort((a, b) => b.q - a.q);
-  const totQ = rows.reduce((s, r) => s + r.q, 0), totW = rows.reduce((s, r) => s + r.w, 0);
-  return `<div class="table-wrap" style="max-height:440px;overflow:auto"><table class="breakdown"><thead><tr><th>Code</th><th>Description</th><th class="num">Units</th><th class="num">Share</th><th class="num">Work RVUs</th><th class="num">wRVU / unit</th><th class="num">Charges</th></tr></thead>
-    <tbody>${rows.slice(0, limit || rows.length).map((r) => `<tr><td class="nowrap"><b class="mono">${esc(r.code)}</b> <span class="muted small">${codeKind(r.code)}</span></td><td>${esc(descs[r.code] || '')}</td><td class="num">${volInt(r.q)}</td><td class="num">${finPctText(finPct(r.q, totQ))}</td><td class="num">${r.w ? r.w.toFixed(1) : '<span class="muted">—</span>'}</td><td class="num">${r.q && r.w ? (r.w / r.q).toFixed(2) : '<span class="muted">—</span>'}</td><td class="num">${finMoney(r.ch)}</td></tr>`).join('')}</tbody>
-    <tfoot><tr><td colspan="2"><b>${rows.length} codes</b>${limit && rows.length > limit ? ` <span class="muted small">(top ${limit} shown)</span>` : ''}</td><td class="num"><b>${volInt(totQ)}</b></td><td></td><td class="num"><b>${totW.toFixed(1)}</b></td><td class="num">${totQ ? (totW / totQ).toFixed(2) : '—'}</td><td class="num"><b>${finMoney(rows.reduce((s, r) => s + r.ch, 0))}</b></td></tr></tfoot></table></div>`;
+  const totQ = rows.reduce((s, r) => s + r.q, 0), totW = rows.reduce((s, r) => s + r.w, 0), dash = '<span class="muted">—</span>', m = m25 || null;
+  return `<div class="table-wrap" style="max-height:440px;overflow:auto"><table class="breakdown"><thead><tr><th>Code</th><th>Description</th><th class="num">Units</th><th class="num">Share</th>${m ? '<th class="num" style="white-space:normal">With modifier 25</th>' : ''}<th class="num">Work RVUs</th><th class="num">wRVU / unit</th><th class="num">Charges</th></tr></thead>
+    <tbody>${rows.slice(0, limit || rows.length).map((r) => `<tr><td class="nowrap"><b class="mono">${esc(r.code)}</b> <span class="muted small">${codeKind(r.code)}</span></td><td>${esc(descs[r.code] || '')}</td><td class="num">${volInt(r.q)}</td><td class="num">${finPctText(finPct(r.q, totQ))}</td>${m ? `<td class="num">${m[r.code] ? `${volInt(m[r.code])} <span class="muted small">(${finPctText(finPct(m[r.code], (m25q && m25q[r.code]) || r.q))})</span>` : dash}</td>` : ''}<td class="num">${r.w ? r.w.toFixed(1) : dash}</td><td class="num">${r.q && r.w ? (r.w / r.q).toFixed(2) : dash}</td><td class="num">${finMoney(r.ch)}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td colspan="2"><b>${rows.length} codes</b>${limit && rows.length > limit ? ` <span class="muted small">(top ${limit} shown)</span>` : ''}</td><td class="num"><b>${volInt(totQ)}</b></td><td></td>${m ? `<td class="num"><b>${volInt(Object.values(m).reduce((t, v) => t + v, 0))}</b></td>` : ''}<td class="num"><b>${totW.toFixed(1)}</b></td><td class="num">${totQ ? (totW / totQ).toFixed(2) : '—'}</td><td class="num"><b>${finMoney(rows.reduce((s, r) => s + r.ch, 0))}</b></td></tr></tfoot></table></div>`;
 }
 function chgScope(f) { let recs = chgRecords(); if (f.month) recs = recs.filter((r) => r.period === f.month); if (f.loc) recs = recs.filter((r) => r.location === f.loc); if (f.prov) recs = recs.filter((r) => r.provider === f.prov); return recs; }
 /* Charge lines with no performing provider are the hospital's own facility billing: room time by the minute, implants, supplies,
@@ -5313,13 +5327,14 @@ function viewBilling() {
     { l: 'Charges under a provider', v: finShort(s.ch), c: s.pch ? `${finShort(s.pch)} professional fees` : '' },
     { l: 'Payments posted', v: finShort(s.pay), c: s.ch ? `${finPctText(finPct(s.pay, s.ch))} of charges so far` : '' },
     { l: 'Office visits', v: volInt(em.new + em.est), c: em.new + em.est ? `${finPctText(finPct(em.new, em.new + em.est))} new patients` : '' },
+    { l: 'Office visits with modifier 25', v: s.m25has ? chgM25Pct(s) : '—', c: chgM25Sub(s) },
     { l: f.prov ? 'Locations' : 'Providers', v: volInt(f.prov ? s.locs.size : s.provs.size), c: f.prov ? '' : `${s.locs.size} locations` },
   ];
   const byLoc = {}; recs.forEach((r) => { (byLoc[r.location] = byLoc[r.location] || []).push(r); });
   const locRows = Object.entries(byLoc).map(([loc, rs]) => ({ loc, s: chgSum(rs), dept: finLocDept(loc) })).sort((a, b) => (view === 'fac' ? b.s.ch - a.s.ch : b.s.w - a.s.w));
   const locTable = !f.loc ? `<section class="card"><div class="card-head"><h2>By location</h2><span class="hint">${esc(perLabel)}</span></div>
-      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Location</th><th>Department</th>${view === 'fac' ? '' : '<th class="num">Providers</th>'}<th class="num">${view === 'fac' ? 'Cases' : 'Encounters'}</th>${view === 'fac' ? '' : '<th class="num">Work RVUs</th><th class="num">wRVU / enc.</th>'}<th class="num">Charges</th><th class="num">Payments</th></tr></thead>
-      <tbody>${locRows.map((x) => { const d = x.dept ? finDept(x.dept) : null; return `<tr><td><a href="#" data-act="bl-loc" data-v="${esc(x.loc)}"><b>${esc(x.loc)}</b></a></td><td>${d ? `<a href="#/reports/clinics/${encodeURIComponent(d.code)}">${esc(d.label)}</a>` : x.dept ? esc(FIN_DEPT_LABELS[x.dept] || x.dept) : '<span class="muted">—</span>'}</td>${view === 'fac' ? '' : `<td class="num">${x.s.provs.size}</td>`}<td class="num">${volInt(x.s.enc)}</td>${view === 'fac' ? '' : `<td class="num"><b>${volInt(x.s.w)}</b></td><td class="num">${x.s.enc ? (x.s.w / x.s.enc).toFixed(2) : '—'}</td>`}<td class="num">${finMoney(x.s.ch)}</td><td class="num">${finMoney(x.s.pay)}</td></tr>`; }).join('')}</tbody></table></div></section>` : '';
+      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Location</th><th>Department</th>${view === 'fac' ? '' : '<th class="num">Providers</th>'}<th class="num">${view === 'fac' ? 'Cases' : 'Encounters'}</th>${view === 'fac' ? '' : '<th class="num">Work RVUs</th><th class="num">wRVU / enc.</th><th class="num">Modifier 25</th>'}<th class="num">Charges</th><th class="num">Payments</th></tr></thead>
+      <tbody>${locRows.map((x) => { const d = x.dept ? finDept(x.dept) : null; return `<tr><td><a href="#" data-act="bl-loc" data-v="${esc(x.loc)}"><b>${esc(x.loc)}</b></a></td><td>${d ? `<a href="#/reports/clinics/${encodeURIComponent(d.code)}">${esc(d.label)}</a>` : x.dept ? esc(FIN_DEPT_LABELS[x.dept] || x.dept) : '<span class="muted">—</span>'}</td>${view === 'fac' ? '' : `<td class="num">${x.s.provs.size}</td>`}<td class="num">${volInt(x.s.enc)}</td>${view === 'fac' ? '' : `<td class="num"><b>${volInt(x.s.w)}</b></td><td class="num">${x.s.enc ? (x.s.w / x.s.enc).toFixed(2) : '—'}</td><td class="num">${chgM25Cell(x.s)}</td>`}<td class="num">${finMoney(x.s.ch)}</td><td class="num">${finMoney(x.s.pay)}</td></tr>`; }).join('')}</tbody></table></div></section>` : '';
   const topCPT = Object.entries(s.cpt).map(([code, v]) => ({ label: `${code} ${(meta.descs || {})[code] || ''}`.trim(), v: Math.round(view === 'fac' ? v[3] : v[1]) })).sort((a, b) => b.v - a.v).slice(0, 15);
   const facNote = view === 'prof' && fs.ch ? `<div class="notice info" style="margin-bottom:14px">${ico('i-info')}<div><b>${finShort(fs.ch)} of hospital facility charges are kept out of this view.</b> They are the hospital's own billing for room time, implants, supplies, recovery and technical fees on ${volInt(fs.enc)} cases, and Meditech does not tie them to a clinician's work. <a href="#" data-act="bl-view" data-v="fac">See them by attending provider</a>.</div></div>` : '';
   const provSec = view === 'fac' ? `<section class="card"><div class="card-head"><h2>By attending provider${f.loc ? ` · ${esc(f.loc)}` : ''}</h2><span class="hint">${esc(perLabel)}</span></div>${recs.length ? chgFacTableHTML(recs, 40) : '<p class="muted">No hospital facility charges in this selection.</p>'}
@@ -5327,7 +5342,7 @@ function viewBilling() {
       : `<section class="card"><div class="card-head"><h2>${f.prov ? esc(f.prov) : 'By provider'}${f.loc ? ` · ${esc(f.loc)}` : ''}</h2><span class="hint">${esc(perLabel)} · click a column heading to sort</span></div>${chgProviderTableHTML(recs, { limit: 40, showLoc: !f.loc, loc: f.loc })}</section>`;
   const codeSec = `<div class="cgrid" style="display:grid;grid-template-columns:minmax(0,1fr);gap:14px">
       <section class="card"><div class="card-head"><h2>${view === 'fac' ? 'Largest charge items' : 'Most billed codes'}</h2><span class="hint">${view === 'fac' ? 'charges' : 'units'}, ${esc(perLabel)}</span></div>${imgHBarSVG(topCPT, '#2a78d6', 'Most billed codes')}</section>
-      <section class="card"><div class="card-head"><h2>All codes</h2><span class="hint">${Object.keys(s.cpt).length} distinct</span></div>${chgCPTTableHTML(s.cpt, meta.descs || {}, 60)}</section>
+      <section class="card"><div class="card-head"><h2>All codes</h2><span class="hint">${Object.keys(s.cpt).length} distinct</span></div>${chgCPTTableHTML(s.cpt, meta.descs || {}, 60, s.m25has ? s.m25 : null, s.m25q)}</section>
     </div>`;
   const blDefs = [['prov', view === 'fac' ? 'By Attending Provider' : 'By Provider', 'i-people', view === 'fac' ? 'What each provider\'s cases bring to the hospital in facility charges' : 'Work RVUs, encounters, visit levels and charges for each provider'], ...(locTable ? [['loc', 'By Location', 'i-home', 'The same numbers for each clinic or site']] : []), ['codes', 'Codes', 'i-list', 'The most billed codes and the full list of codes']];
   return finHead('Provider billing', view === 'fac' ? 'Hospital facility charges by attending provider: what each provider\'s cases bring to the hospital.' : 'CPT and HCPCS codes, work RVUs, charges and payments by performing provider and visit location, from the Meditech RVU report.', 'billing', actions) + `
@@ -5787,6 +5802,12 @@ function finInsightsHTML(rows, unitWord) {
     const nw = chgSum(chgRecords().filter((r) => !r.src)), gaps = rows.map((x) => ({ x, g: finCodingGap(x.r.code, nw) })).filter((q) => q.g).sort((p, q) => q.g.value - p.g.value).slice(0, 3);
     if (gaps.length) items.push(['Visit coding below the NWSH average', gaps.map(({ x, g }) => `${link(x)} codes ${Math.round(g.l4 * 100)}% of established visits at level 4 or 5 against ${Math.round(g.n4 * 100)}% across NWSH; matching the average would be worth about <b>${finShort(g.value)}</b> a year at Medicare rates`).join('; ') + '. Only where the documentation supports the higher level.']);
   }
+  if (chgRecords().length) {
+    const all = chgRecords().filter((r) => !chgIsFac(r)), nw = chgSum(all), by = {}; all.forEach((r) => { if (r.dept) (by[r.dept] = by[r.dept] || []).push(r); });
+    const m = rows.map((x) => ({ x, s: by[x.r.code] ? chgSum(by[x.r.code]) : null })).filter((q) => q.s && q.s.m25den >= 100).sort((p, q) => chgM25Rate(q.s) - chgM25Rate(p.s));
+    if (nw.m25den && m.length > 1) { const say = (q) => `${link(q.x)} ${chgM25Pct(q.s)} (${volInt(q.s.m25em)} of ${volInt(q.s.m25den)})`, hi = m.slice(0, 3), lo = m.slice(-Math.min(2, Math.max(0, m.length - 3))).reverse();
+      items.push(['Modifier 25 on office visits', `Across NWSH, <b>${chgM25Pct(nw)}</b> of office visits carry it. Highest: ${hi.map(say).join(', ')}.${lo.length ? ` Lowest: ${lo.map(say).join(', ')}.` : ''} It marks a separate visit billed the same day as a procedure or preventive visit; high use draws payer audits, and very low use can mean a billable visit went unbilled.`]); }
+  }
   const winners = live.filter((x) => x.a.ebitda > 0).sort((x, y) => y.a.ebitda - x.a.ebitda).slice(0, 3);
   if (winners.length) items.push(['Earning the most', winners.map((x) => `${link(x)} (+${finShort(x.a.ebitda)})`).join(', ') + '.']);
   if (!items.length) return '';
@@ -5805,6 +5826,7 @@ function chgDeptSectionHTML(rec) {
         <div class="kpi"><div class="label">Work RVUs</div><div class="value" style="font-size:22px">${volInt(s.w)}</div><span class="small">${s.enc ? (s.w / s.enc).toFixed(2) + ' per encounter' : ''}</span></div>
         <div class="kpi"><div class="label">Encounters billed</div><div class="value" style="font-size:22px">${volInt(s.enc)}</div><span class="small">${months.length} month${months.length === 1 ? '' : 's'}</span></div>
         <div class="kpi"><div class="label">Office visit levels</div><div style="margin-top:10px">${chgEMBar(em)}</div></div>
+        ${chgM25KpiHTML(s)}
         <div class="kpi"><div class="label">Charges</div><div class="value" style="font-size:22px">${finShort(s.ch)}</div><span class="small">${finShort(s.pay)} paid so far</span></div>
       </div>
       ${chgCodingNoteHTML(s)}
@@ -5812,7 +5834,7 @@ function chgDeptSectionHTML(rec) {
       ${chgProviderTableHTML(recs, { limit: 15, dept: rec.code })}
       ${fs.ch ? `<p class="small" style="margin:10px 0 0"><b>${finShort(fs.ch)}</b> of hospital facility charges on ${volInt(fs.enc)} cases were also billed at this location (room time, supplies and technical fees, not tied to a clinician's work). <a href="#/reports/billing" data-act="bl-goto" data-view="fac" data-loc="${esc(locs.length === 1 ? locs[0] : '')}">See them by attending provider</a>.</p>` : ''}
       ${finNotHereNoteHTML(rec)}
-      <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Codes billed at ${esc(rec.label)}</summary>${chgCPTTableHTML(s.cpt, meta.descs || {}, 40)}</details>
+      <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Codes billed at ${esc(rec.label)}</summary>${chgCPTTableHTML(s.cpt, meta.descs || {}, 40, s.m25has ? s.m25 : null, s.m25q)}</details>
     </section>`;
 }
 function physicianBillingCardHTML(p) {
@@ -5827,11 +5849,12 @@ function physicianBillingCardHTML(p) {
         ${recs.length ? `<div class="kpi"><div class="label">Work RVUs</div><div class="value" style="font-size:22px">${volInt(s.w)}</div><span class="small">${months.length === 1 ? fmtMonth(months[0]) : `${months.length} months`}</span></div>
         <div class="kpi"><div class="label">Encounters</div><div class="value" style="font-size:22px">${volInt(s.enc)}</div><span class="small">${s.enc ? (s.w / s.enc).toFixed(2) + ' wRVU each' : ''}</span></div>
         <div class="kpi"><div class="label">Office visit levels</div><div style="margin-top:10px">${chgEMBar(em)}</div></div>
+        ${em.new + em.est ? chgM25KpiHTML(s) : ''}
         <div class="kpi"><div class="label">Charges under this provider</div><div class="value" style="font-size:22px">${finShort(s.ch)}</div><span class="small">${finShort(s.pay)} paid so far</span></div>` : ''}
         ${fac.length ? `<div class="kpi"><div class="label">Hospital facility charges on their cases</div><div class="value" style="font-size:22px">${finShort(fs.ch)}</div><span class="small">${volInt(fs.enc)} cases · ${esc(shortText([...fs.locs].join(', '), 40))}</span></div>` : ''}
       </div>
-      ${recs.length ? `<div class="table-wrap"><table class="breakdown"><thead><tr><th>Month</th><th>Locations</th><th class="num">Encounters</th><th class="num">Work RVUs</th><th class="num">Charges</th><th class="num">Payments</th></tr></thead>
-        <tbody>${byMonth.map((x) => `<tr><td class="nowrap">${esc(fmtMonth(x.m))}</td><td>${esc([...x.s.locs].join(', '))}</td><td class="num">${volInt(x.s.enc)}</td><td class="num"><b>${volInt(x.s.w)}</b></td><td class="num">${finMoney(x.s.ch)}</td><td class="num">${finMoney(x.s.pay)}</td></tr>`).join('')}</tbody></table></div>
+      ${recs.length ? `<div class="table-wrap"><table class="breakdown"><thead><tr><th>Month</th><th>Locations</th><th class="num">Encounters</th><th class="num">Work RVUs</th><th class="num">Modifier 25</th><th class="num">Charges</th><th class="num">Payments</th></tr></thead>
+        <tbody>${byMonth.map((x) => `<tr><td class="nowrap">${esc(fmtMonth(x.m))}</td><td>${esc([...x.s.locs].join(', '))}</td><td class="num">${volInt(x.s.enc)}</td><td class="num"><b>${volInt(x.s.w)}</b></td><td class="num">${chgM25Cell(x.s)}</td><td class="num">${finMoney(x.s.ch)}</td><td class="num">${finMoney(x.s.pay)}</td></tr>`).join('')}</tbody></table></div>
       <p class="small" style="margin:10px 0 0">Most billed: ${top.map(([c, v]) => `<b>${esc(c)}</b> ${esc(shortText((meta.descs || {})[c] || '', 28))} (${volInt(v[1])})`).join(' · ')}</p>` : ''}
       ${fac.length ? '<p class="help" style="margin:8px 0 0">Facility charges are the hospital\'s list-price billing for room time, implants and supplies on cases where this provider is the attending. They are not the provider\'s own billing.</p>' : ''}
     </section>`;
@@ -5848,7 +5871,7 @@ function openCPTModal(prov, loc, dept, o) {
   const where = dept ? (finDept(dept) || {}).label || '' : (loc || f.loc || '');
   const title = o.fac ? `${chgAttDisplay(o.att) || 'Attending not recorded'}${where ? ' · ' + where : ''}: hospital facility charges` : `${p || 'All providers'}${where ? ' · ' + where : ''}: codes billed`;
   ui.cptx = { recs, fac: !!o.fac, who: o.fac ? (chgAttDisplay(o.att) || 'Attending not recorded') : (p || 'All providers'), where };
-  openModal({ title, wide: true, body: `${recs.length ? `<div class="no-print" style="display:flex;justify-content:flex-end;margin:0 0 10px"><button class="btn" data-act="cpt-xlsx">${ico('i-download')}Export to Excel</button></div>` : ''}<p class="small muted" style="margin:0 0 10px">${months.length ? (months.length === 1 ? fmtMonth(months[0]) : `${fmtMonth(months[0])} to ${fmtMonth(months[months.length - 1])}`) : 'No months'} · ${volInt(s.enc)} ${o.fac ? 'cases' : 'encounters'} · ${o.fac ? finShort(s.ch) + ' charged' : volInt(s.w) + ' work RVUs'} · ${esc(shortText([...s.locs].join(', '), 90))}</p>${chgCPTTableHTML(s.cpt, meta.descs || {})}<p class="help" style="margin:10px 0 0">${o.fac ? 'These are the hospital\'s charges on this provider\'s cases: room time by the minute, implants, supplies and recovery. Lines without a code are charge items that have no CPT or HCPCS code.' : 'CPT codes are five characters; HCPCS codes start with a letter (G0463 is the hospital\'s facility fee for a clinic visit, S9088 the urgent care service fee, G2211 an add-on for ongoing complex care).'} Payments are not shown by code because they post to the patient account as a whole.</p>` });
+  openModal({ title, wide: true, body: `${recs.length ? `<div class="no-print" style="display:flex;justify-content:flex-end;margin:0 0 10px"><button class="btn" data-act="cpt-xlsx">${ico('i-download')}Export to Excel</button></div>` : ''}<p class="small muted" style="margin:0 0 10px">${months.length ? (months.length === 1 ? fmtMonth(months[0]) : `${fmtMonth(months[0])} to ${fmtMonth(months[months.length - 1])}`) : 'No months'} · ${volInt(s.enc)} ${o.fac ? 'cases' : 'encounters'} · ${o.fac ? finShort(s.ch) + ' charged' : volInt(s.w) + ' work RVUs'} · ${esc(shortText([...s.locs].join(', '), 90))}</p>${chgCPTTableHTML(s.cpt, meta.descs || {}, 0, s.m25has ? s.m25 : null, s.m25q)}<p class="help" style="margin:10px 0 0">${o.fac ? 'These are the hospital\'s charges on this provider\'s cases: room time by the minute, implants, supplies and recovery. Lines without a code are charge items that have no CPT or HCPCS code.' : 'CPT codes are five characters; HCPCS codes start with a letter (G0463 is the hospital\'s facility fee for a clinic visit, S9088 the urgent care service fee, G2211 an add-on for ongoing complex care).'} Payments are not shown by code because they post to the patient account as a whole.</p>` });
 }
 /* ============================================================================================
    Excel exports: the codes behind one provider or clinic, and a whole clinic with quarter and year comparisons.
@@ -5888,8 +5911,8 @@ function xlBillingMonths() {
 function xlQuarterState(q, bm) { const ms = xlQMonths(q), have = ms.filter((m) => bm.full.has(m)); return { complete: have.length === 3, have: have.length, text: have.length === 3 ? '3 of 3' : `${have.length} of 3` }; }
 const xlAvgLevel = (em) => { const t = em.new + em.est; return t ? EM_ALL.reduce((s, c) => s + (em.lvl[c] || 0) * (+c.slice(-1)), 0) / t : null; };
 /* one row of billing measures for a set of records */
-function xlBillRow(recs) { const s = chgSum(recs), em = chgEM(s.cpt); return { s, em, enc: s.enc, w: s.w, wpe: s.enc ? s.w / s.enc : null, ch: s.ch, pay: s.pay, col: s.ch ? s.pay / s.ch : null, lvl: xlAvgLevel(em) }; }
-function xlCodeRows(cpt, descs) { const rows = Object.entries(cpt).map(([code, v]) => ({ code, n: v[0], q: v[1], w: v[2], ch: v[3] })).sort((a, b) => b.q - a.q), totQ = rows.reduce((t, r) => t + r.q, 0); return { rows, totQ, sheet: [['Code', 'Type', 'Description', 'Charge lines', 'Units', 'Share of units', 'Work RVUs', 'Work RVUs per unit', 'Charges (list price)'], ...rows.map((r) => [r.code || '(no code)', r.code ? codeKind(r.code) : '', descs[r.code] || '', XL.n(r.n), XL.n(r.q), XL.p(totQ ? r.q / totQ : null), XL.d(r.w, 1), XL.d(r.q && r.w ? r.w / r.q : null), XL.m(r.ch)]), ['Total', '', `${rows.length} codes`, XL.n(rows.reduce((t, r) => t + r.n, 0)), XL.n(totQ), XL.p(totQ ? 1 : null), XL.d(rows.reduce((t, r) => t + r.w, 0), 1), null, XL.m(rows.reduce((t, r) => t + r.ch, 0))]] }; }
+function xlBillRow(recs) { const s = chgSum(recs), em = chgEM(s.cpt); return { s, em, enc: s.enc, w: s.w, wpe: s.enc ? s.w / s.enc : null, ch: s.ch, pay: s.pay, col: s.ch ? s.pay / s.ch : null, lvl: xlAvgLevel(em), ov: s.m25has ? s.m25den : null, ov25: s.m25has ? s.m25em : null, r25: s.m25has ? chgM25Rate(s) : null, n25: s.m25has ? s.m25n : null }; }
+function xlCodeRows(cpt, descs, m25, m25q) { const rows = Object.entries(cpt).map(([code, v]) => ({ code, n: v[0], q: v[1], w: v[2], ch: v[3] })).sort((a, b) => b.q - a.q), totQ = rows.reduce((t, r) => t + r.q, 0); return { rows, totQ, sheet: [['Code', 'Type', 'Description', 'Charge lines', 'Units', 'Share of units', 'Work RVUs', 'Work RVUs per unit', 'Charges (list price)', ...(m25 ? ['Units with modifier 25', 'Share of this code with modifier 25'] : [])], ...rows.map((r) => [r.code || '(no code)', r.code ? codeKind(r.code) : '', descs[r.code] || '', XL.n(r.n), XL.n(r.q), XL.p(totQ ? r.q / totQ : null), XL.d(r.w, 1), XL.d(r.q && r.w ? r.w / r.q : null), XL.m(r.ch), ...(m25 ? [XL.n(m25[r.code] || 0), XL.p(m25[r.code] && ((m25q && m25q[r.code]) || r.q) ? m25[r.code] / ((m25q && m25q[r.code]) || r.q) : null)] : [])]), ['Total', '', `${rows.length} codes`, XL.n(rows.reduce((t, r) => t + r.n, 0)), XL.n(totQ), XL.p(totQ ? 1 : null), XL.d(rows.reduce((t, r) => t + r.w, 0), 1), null, XL.m(rows.reduce((t, r) => t + r.ch, 0)), ...(m25 ? [XL.n(Object.values(m25).reduce((t, v) => t + v, 0)), null] : [])]] }; }
 /* Codes down the side, months or quarters across, with the change between the two latest whole quarters and against a year earlier. */
 function xlCodesByPeriod(recs, descs, bm) {
   const months = [...new Set(recs.map((r) => r.period))].sort(), quarters = [...new Set(months.map(xlQ))].sort();
@@ -5907,8 +5930,8 @@ function xlCodesByPeriod(recs, descs, bm) {
 function xlPeriodTotals(recs, bm, unitWord) {
   const months = [...new Set(recs.map((r) => r.period))].sort(), quarters = [...new Set(months.map(xlQ))].sort();
   const M = {}, Q = {}; months.forEach((m) => { M[m] = xlBillRow(recs.filter((r) => r.period === m)); }); quarters.forEach((q) => { Q[q] = xlBillRow(recs.filter((r) => xlQ(r.period) === q)); });
-  const head = (p) => [p, 'Whole period loaded', unitWord, 'Work RVUs', 'Work RVUs per ' + unitWord.toLowerCase().replace(/s$/, ''), 'Average office visit level', 'Charges (list price)', 'Payments so far', 'Collected', 'Work RVUs: change from the ' + p.toLowerCase() + ' before', '% change', 'Work RVUs: change from a year earlier', '% change'];
-  const line = (label, whole, x, prev, ya) => [label, whole, XL.n(x.enc), XL.d(x.w, 1), XL.d(x.wpe), XL.d(x.lvl), XL.m(x.ch), XL.m(x.pay), XL.p(x.col), XL.d(prev ? xlDiff(x.w, prev.w) : null, 1), XL.p(prev ? xlPctCh(x.w, prev.w) : null), XL.d(ya ? xlDiff(x.w, ya.w) : null, 1), XL.p(ya ? xlPctCh(x.w, ya.w) : null)];
+  const head = (p) => [p, 'Whole period loaded', unitWord, 'Work RVUs', 'Work RVUs per ' + unitWord.toLowerCase().replace(/s$/, ''), 'Average office visit level', 'Charges (list price)', 'Payments so far', 'Collected', 'Work RVUs: change from the ' + p.toLowerCase() + ' before', '% change', 'Work RVUs: change from a year earlier', '% change', 'Office visits', 'Office visits with modifier 25', 'Share of office visits with modifier 25', 'All units with modifier 25'];
+  const line = (label, whole, x, prev, ya) => [label, whole, XL.n(x.enc), XL.d(x.w, 1), XL.d(x.wpe), XL.d(x.lvl), XL.m(x.ch), XL.m(x.pay), XL.p(x.col), XL.d(prev ? xlDiff(x.w, prev.w) : null, 1), XL.p(prev ? xlPctCh(x.w, prev.w) : null), XL.d(ya ? xlDiff(x.w, ya.w) : null, 1), XL.p(ya ? xlPctCh(x.w, ya.w) : null), XL.n(x.ov), XL.n(x.ov25), XL.p(x.r25), XL.n(x.n25)];
   const okM = (m) => bm.full.has(m) && M[m], okQ = (q) => Q[q] && xlQuarterState(q, bm).complete;
   const monthSheet = [head('Month'), ...months.map((m) => line(fmtMonth(m), bm.full.has(m) ? 'Yes' : 'No: ' + (bm.why[m] || 'part of the month'), M[m], okM(m) && okM(xlMPrev(m)) ? M[xlMPrev(m)] : null, okM(m) && okM(xlMYearAgo(m)) ? M[xlMYearAgo(m)] : null))];
   const quarterSheet = [head('Quarter'), ...quarters.map((q) => { const st = xlQuarterState(q, bm); return line(xlQLabel(q), st.complete ? 'Yes' : `No: ${st.text} months`, Q[q], okQ(q) && okQ(xlQPrev(q)) ? Q[xlQPrev(q)] : null, okQ(q) && okQ(xlQYearAgo(q)) ? Q[xlQYearAgo(q)] : null); })];
@@ -5916,6 +5939,7 @@ function xlPeriodTotals(recs, bm, unitWord) {
 }
 const XL_COMPARE_NOTE = 'Changes are only worked out between whole periods. A quarter is compared when all three of its months are loaded, and a month when its own report was loaded and ran to month end; otherwise the change is left blank instead of comparing a part with a whole.';
 const XL_BILL_NOTE = 'Charges are list price before insurer discounts. Payments are what has posted so far, so recent months look low until collections catch up. Work RVUs are Meditech\'s fee schedule value multiplied by units.';
+const XL_M25_NOTE = 'Modifier 25 is added to an office visit code when the visit was a separate, significant service on a day a procedure or preventive visit was also billed. The share is office visits (99202 to 99215) billed with it, out of all office visits, for months whose report kept modifiers. Months uploaded before DocDock kept modifiers show blank until their RVU report is uploaded again.';
 const XL_PRIVACY_NOTE = 'Every row is a count or a dollar total. DocDock stores no patient names or account numbers.';
 
 /* ---- the Codes window: one provider (or everyone) at one clinic or location ---- */
@@ -5923,22 +5947,22 @@ async function exportCodesExcel() {
   const c = ui.cptx; if (!c || !c.recs.length) { toast('There is nothing to export.', 'err'); return; }
   if (!(await xlReady())) return;
   const meta = chgMeta() || {}, descs = meta.descs || {}, bm = xlBillingMonths(), unit = c.fac ? 'Cases' : 'Encounters';
-  const T = xlBillRow(c.recs), codes = xlCodeRows(T.s.cpt, descs), per = xlCodesByPeriod(c.recs, descs, bm), tot = xlPeriodTotals(c.recs, bm, unit);
+  const T = xlBillRow(c.recs), codes = xlCodeRows(T.s.cpt, descs, T.s.m25has ? T.s.m25 : null, T.s.m25q), per = xlCodesByPeriod(c.recs, descs, bm), tot = xlPeriodTotals(c.recs, bm, unit);
   const span = per.months.length ? (per.months.length === 1 ? fmtMonth(per.months[0]) : `${fmtMonth(per.months[0])} to ${fmtMonth(per.months[per.months.length - 1])}`) : '';
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, xlSheet([
     [c.fac ? 'Hospital facility charges by code' : 'Codes billed'], [c.who], [c.where ? `Where: ${c.where}` : 'Where: every location'], [`Months: ${span}`], [`Exported ${fmtDate(todayISO())} from DocDock`], [],
     ['Measure', 'Value'],
     [unit, XL.n(T.enc)], ['Work RVUs', XL.d(T.w, 1)], ['Work RVUs per ' + unit.toLowerCase().replace(/s$/, ''), XL.d(T.wpe)],
-    ...(c.fac ? [] : [['Office visits, new patients', XL.n(T.em.new)], ['Office visits, established patients', XL.n(T.em.est)], ['Average office visit level', XL.d(T.lvl)]]),
+    ...(c.fac ? [] : [['Office visits, new patients', XL.n(T.em.new)], ['Office visits, established patients', XL.n(T.em.est)], ['Average office visit level', XL.d(T.lvl)], ...(T.s.m25has ? [['Office visits with modifier 25', XL.n(T.ov25)], ['Share of office visits with modifier 25', XL.p(T.r25)], ['All units billed with modifier 25', XL.n(T.n25)]] : [['Modifier 25', 'not kept for these months; upload the RVU reports again']])]),
     ['Charges (list price)', XL.m(T.ch)], ['Payments so far', XL.m(T.pay)], ['Collected', XL.p(T.col)], ['Distinct codes', XL.n(codes.rows.length)], ['Locations', [...T.s.locs].join(', ')],
   ], [44, 60]), 'Summary');
-  XLSX.utils.book_append_sheet(wb, xlSheet(codes.sheet, [12, 9, 48, 13, 11, 14, 12, 18, 20], 0), 'Codes');
+  XLSX.utils.book_append_sheet(wb, xlSheet(codes.sheet, [12, 9, 48, 13, 11, 14, 12, 18, 20, 20, 26], 0), 'Codes');
   XLSX.utils.book_append_sheet(wb, xlSheet(per.quarterSheet, [12, 44, ...per.quarters.map(() => 20), 26, 12, 26, 12], 0), 'Codes by quarter');
   XLSX.utils.book_append_sheet(wb, xlSheet(per.monthSheet, [12, 44, ...per.months.map(() => 14), 13], 0), 'Codes by month');
-  XLSX.utils.book_append_sheet(wb, xlSheet(tot.quarterSheet, [14, 26, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11]), 'Totals by quarter');
-  XLSX.utils.book_append_sheet(wb, xlSheet(tot.monthSheet, [14, 40, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11]), 'Totals by month');
-  XLSX.utils.book_append_sheet(wb, xlSheet([['How to read this'], ['Codes by quarter and Codes by month count units billed of each code. Totals by quarter and by month give encounters, work RVUs, charges and payments for the same selection.'], [XL_COMPARE_NOTE], [XL_BILL_NOTE], ['CPT codes are five characters; HCPCS codes start with a letter (G0463 is the hospital\'s facility fee for a clinic visit).'], [XL_PRIVACY_NOTE]], [150]), 'About');
+  XLSX.utils.book_append_sheet(wb, xlSheet(tot.quarterSheet, [14, 26, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11, 13, 20, 22, 18]), 'Totals by quarter');
+  XLSX.utils.book_append_sheet(wb, xlSheet(tot.monthSheet, [14, 40, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11, 13, 20, 22, 18]), 'Totals by month');
+  XLSX.utils.book_append_sheet(wb, xlSheet([['How to read this'], ['Codes by quarter and Codes by month count units billed of each code. Totals by quarter and by month give encounters, work RVUs, charges and payments for the same selection.'], [XL_COMPARE_NOTE], [XL_BILL_NOTE], [XL_M25_NOTE], ['CPT codes are five characters; HCPCS codes start with a letter (G0463 is the hospital\'s facility fee for a clinic visit).'], [XL_PRIVACY_NOTE]], [150]), 'About');
   XLSX.writeFile(wb, `codes-${chgSlug(c.who)}${c.where ? '-' + chgSlug(c.where) : ''}-${todayISO()}.xlsx`);
 }
 
@@ -6013,19 +6037,23 @@ async function exportClinicExcel() {
     const cm = chgMeta() || {}, descs = cm.descs || {}, bm = xlBillingMonths(), T = xlBillRow(recs), byProv = {}; recs.forEach((r) => { (byProv[r.provider] = byProv[r.provider] || []).push(r); });
     const provs = Object.entries(byProv).map(([name, rs]) => ({ name, rs, x: xlBillRow(rs) })).sort((a, b) => b.x.w - a.x.w);
     const months = [...new Set(recs.map((r) => r.period))].sort(), bSpan = months.length === 1 ? fmtMonth(months[0]) : `${fmtMonth(months[0])} to ${fmtMonth(months[months.length - 1])}`;
-    const pRow = (label, cred, x) => [label, cred, XL.n(x.enc), XL.d(x.w, 1), XL.p(T.w ? x.w / T.w : null), XL.d(x.wpe), XL.n(x.em.new), XL.n(x.em.est), XL.d(x.lvl), XL.m(x.ch), XL.m(x.pay), XL.p(x.col)];
-    add('Providers', [[`Billing by provider, ${bSpan}`], ['Provider', 'Credential', 'Encounters', 'Work RVUs', 'Share of clinic work RVUs', 'Work RVUs per encounter', 'Office visits, new', 'Office visits, established', 'Average office visit level', 'Charges (list price)', 'Payments so far', 'Collected'], ...provs.map((p) => pRow(p.name, chgProviderParts(p.name).cred || '', p.x)), pRow('All providers', '', T)], [34, 12, 12, 12, 16, 16, 14, 16, 16, 20, 16, 11], 1);
+    const pRow = (label, cred, x) => [label, cred, XL.n(x.enc), XL.d(x.w, 1), XL.p(T.w ? x.w / T.w : null), XL.d(x.wpe), XL.n(x.em.new), XL.n(x.em.est), XL.d(x.lvl), XL.m(x.ch), XL.m(x.pay), XL.p(x.col), XL.n(x.ov25), XL.p(x.r25)];
+    add('Providers', [[`Billing by provider, ${bSpan}`], ['Provider', 'Credential', 'Encounters', 'Work RVUs', 'Share of clinic work RVUs', 'Work RVUs per encounter', 'Office visits, new', 'Office visits, established', 'Average office visit level', 'Charges (list price)', 'Payments so far', 'Collected', 'Office visits with modifier 25', 'Share of office visits with modifier 25'], ...provs.map((p) => pRow(p.name, chgProviderParts(p.name).cred || '', p.x)), pRow('All providers', '', T)], [34, 12, 12, 12, 16, 16, 14, 16, 16, 20, 16, 11, 20, 24], 1);
     /* provider by quarter and by month, long form so it filters and pivots */
-    const long = (kind) => { const out = [['Provider', kind, 'Whole period loaded', 'Encounters', 'Work RVUs', 'Work RVUs per encounter', 'Average office visit level', 'Charges (list price)', 'Payments so far', 'Collected', `Work RVUs: change from the ${kind.toLowerCase()} before`, '% change', 'Work RVUs: change from a year earlier', '% change']]; [{ name: 'All providers', rs: recs }, ...provs].forEach((p) => { const t = xlPeriodTotals(p.rs, bm, 'Encounters'), sheet = kind === 'Quarter' ? t.quarterSheet : t.monthSheet; sheet.slice(1).forEach((r) => out.push([p.name, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]])); }); return out; };
-    add('Providers by quarter', long('Quarter'), [34, 12, 24, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11], 0);
-    add('Providers by month', long('Month'), [34, 12, 38, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11], 0);
-    const codes = xlCodeRows(T.s.cpt, descs), cper = xlCodesByPeriod(recs, descs, bm);
-    add('Codes', codes.sheet, [12, 9, 48, 13, 11, 14, 12, 18, 20], 0);
+    const long = (kind) => { const out = []; [{ name: 'All providers', rs: recs }, ...provs].forEach((p) => { const t = xlPeriodTotals(p.rs, bm, 'Encounters'), sheet = kind === 'Quarter' ? t.quarterSheet : t.monthSheet; if (!out.length) out.push(['Provider', ...sheet[0]]); sheet.slice(1).forEach((r) => out.push([p.name, ...r])); }); return out; };
+    add('Providers by quarter', long('Quarter'), [34, 12, 24, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11, 13, 20, 22, 18], 0);
+    add('Providers by month', long('Month'), [34, 12, 38, 12, 12, 16, 14, 18, 16, 11, 22, 11, 22, 11, 13, 20, 22, 18], 0);
+    const codes = xlCodeRows(T.s.cpt, descs, T.s.m25has ? T.s.m25 : null, T.s.m25q), cper = xlCodesByPeriod(recs, descs, bm);
+    add('Codes', codes.sheet, [12, 9, 48, 13, 11, 14, 12, 18, 20, 20, 26], 0);
     add('Codes by quarter', cper.quarterSheet, [12, 44, ...cper.quarters.map(() => 20), 26, 12, 26, 12], 0);
     add('Codes by month', cper.monthSheet, [12, 44, ...cper.months.map(() => 14), 13], 0);
-    add('Codes by provider', [['Provider', 'Code', 'Type', 'Description', 'Units', 'Work RVUs', 'Charges (list price)'], ...provs.flatMap((p) => Object.entries(p.x.s.cpt).sort((a, b) => b[1][1] - a[1][1]).map(([c, v]) => [p.name, c || '(no code)', c ? codeKind(c) : '', descs[c] || '', XL.n(v[1]), XL.d(v[2], 1), XL.m(v[3])]))], [34, 12, 9, 48, 11, 12, 20], 0);
+    add('Codes by provider', [['Provider', 'Code', 'Type', 'Description', 'Units', 'Work RVUs', 'Charges (list price)', 'Units with modifier 25'], ...provs.flatMap((p) => Object.entries(p.x.s.cpt).sort((a, b) => b[1][1] - a[1][1]).map(([c, v]) => [p.name, c || '(no code)', c ? codeKind(c) : '', descs[c] || '', XL.n(v[1]), XL.d(v[2], 1), XL.m(v[3]), p.x.s.m25has ? XL.n(p.x.s.m25[c] || 0) : null]))], [34, 12, 9, 48, 11, 12, 20, 20], 0);
     const lvRow = (label, when, em) => { const est = em.est, hi = (em.lvl['99214'] || 0) + (em.lvl['99215'] || 0); return [label, when, ...EM_ALL.map((c) => XL.n(em.lvl[c] || 0)), XL.n(em.new), XL.n(em.est), XL.d(xlAvgLevel(em)), XL.p(est ? hi / est : null)]; };
     add('Visit levels', [['Who', 'When', ...EM_ALL, 'New patients', 'Established patients', 'Average level', 'Established visits at level 4 or 5'], lvRow('All providers', bSpan, T.em), ...cper.quarters.map((q) => { const st = xlQuarterState(q, bm); return lvRow('All providers', xlQLabel(q) + (st.complete ? '' : ` (${st.text} months)`), chgEM(chgSum(recs.filter((r) => xlQ(r.period) === q)).cpt)); }), ...provs.filter((p) => p.x.em.new + p.x.em.est).map((p) => lvRow(p.name, bSpan, p.x.em))], [34, 26, ...EM_ALL.map(() => 9), 14, 18, 14, 26], 0);
+    if (T.s.m25has) { const mRow = (who, when, x) => [who, when, XL.n(x.ov), XL.n(x.ov25), XL.p(x.r25), XL.n(x.n25)], carried = Object.entries(T.s.m25).sort((a, b) => b[1] - a[1]);
+      add('Modifier 25', [['Modifier 25 on office visits'], ['Who', 'When', 'Office visits', 'Office visits with modifier 25', 'Share of office visits with modifier 25', 'All units with modifier 25'], mRow('All providers', bSpan, T), ...cper.quarters.map((q) => { const st = xlQuarterState(q, bm); return mRow('All providers', xlQLabel(q) + (st.complete ? '' : ` (${st.text} months)`), xlBillRow(recs.filter((r) => xlQ(r.period) === q))); }), ...cper.months.map((m) => mRow('All providers', fmtMonth(m), xlBillRow(recs.filter((r) => r.period === m)))), ...provs.filter((p) => p.x.ov).sort((a, b) => (b.x.r25 || 0) - (a.x.r25 || 0)).map((p) => mRow(p.name, bSpan, p.x)), [],
+        ['Codes it was billed on'], ['Code', 'Description', 'Units, in months that kept modifiers', 'Units with modifier 25', 'Share of this code with modifier 25'], ...carried.map(([c, v]) => [c, descs[c] || '', XL.n(T.s.m25q[c] || 0), XL.n(v), XL.p(T.s.m25q[c] ? v / T.s.m25q[c] : null)])], [34, 26, 14, 26, 30, 22]); about.push(XL_M25_NOTE); }
+    else about.push('Modifier 25 is not in this workbook: these months were uploaded before DocDock kept modifiers. Upload the RVU reports again to add it.');
     about.push(`Billing sheets (Providers, Codes, Visit levels) come from the provider RVU reports for ${bSpan}. ${bm.all.filter((m) => !bm.full.has(m)).length ? 'Not whole months: ' + bm.all.filter((m) => !bm.full.has(m)).map((m) => `${fmtMonth(m)} (${bm.why[m]})`).join('; ') + '.' : 'Every loaded month is a whole month.'}`, XL_COMPARE_NOTE, XL_BILL_NOTE);
     const offHere = finClinicProviders(rec.code).filter((x) => x.hidden); if (offHere.length) about.push(`Not counted at this clinic: ${offHere.map((x) => `${x.name} (${volInt(x.enc)} encounters)`).join(', ')}. Meditech filed their charges under this clinic's location, but they are not part of the clinic, so they are left out of the provider, code and downstream sheets.`);
     const fs = chgSum(allHere.filter(chgIsFac)); if (fs.ch) about.push(`${finMoney(fs.ch)} of hospital facility charges on ${volInt(fs.enc)} cases were also billed at this location. They are the hospital's own billing and are not in the provider sheets.`);
@@ -6809,6 +6837,7 @@ const TIPS = [
   [/^(pay per w|pay per work)/i, 'Pay per work RVU', 'Provider pay ÷ the work RVUs those providers billed: what the clinic pays for one unit of clinician work.'],
   [/^(wrvu \/ enc|wrvu \/ encounter)/i, 'Work RVUs per encounter', 'Work RVUs ÷ encounters: how much clinician work the average visit carries.'],
   [/^(work rvus?|provider work rvus)/i, 'Work RVUs', 'Medicare\'s measure of the clinician work in each service, added up from the RVU report line by line (value × units). It compares productivity across providers whoever the insurer is.'],
+  [/modifier 25|^mod\. 25/i, 'Modifier 25', 'Office visits (99202 to 99215) billed with modifier 25 ÷ all office visits, for the months where the report kept modifiers. It marks a separate visit billed the same day as a procedure or preventive visit. On a code table it is units of that code billed with it.'],
   [/^encounters/i, 'Encounters', 'One patient account on one date of service, counted once however many codes were billed.'],
   [/^office visit/i, 'Office visit levels', 'The share of office visits billed at each level (99202 to 99205 new, 99211 to 99215 established). Lighter means lower levels. The average level is the visit-weighted mean.'],
   [/^(charges|facility charges|total charges|gross charges)/i, 'Charges', 'List price billed, before any insurer discount. Almost nobody pays list price, so this is not money in the door.'],
