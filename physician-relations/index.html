@@ -5338,7 +5338,7 @@ const EM_NEW = ['99202', '99203', '99204', '99205'], EM_EST = ['99211', '99212',
 const CHG_MOD25 = /(^|[^0-9A-Za-z])25($|[^0-9A-Za-z])/;
 const chgM25Rate = (s) => (s.m25den ? s.m25em / s.m25den : null);
 const chgM25Pct = (s) => (s.m25den ? (s.m25em / s.m25den * 100).toFixed(1) + '%' : '—');
-function chgM25Cell(s) { return !s.m25has ? '<span class="muted" title="Modifier 25 was not kept when these months were uploaded">—</span>' : s.m25den ? `<b>${chgM25Pct(s)}</b><div class="sub" style="white-space:nowrap">${volInt(s.m25em)} of ${volInt(s.m25den)}</div>` : '<span class="muted">no office visits</span>'; }
+function chgM25Cell(s) { return !s.m25has ? '<span class="muted small" style="white-space:nowrap" title="Modifier 25 was not kept when these months were uploaded. Upload each month\'s RVU report again to fill it in.">not loaded yet</span>' : s.m25den ? `<b>${chgM25Pct(s)}</b><div class="sub" style="white-space:nowrap">${volInt(s.m25em)} of ${volInt(s.m25den)}</div>` : '<span class="muted">no office visits</span>'; }
 function chgM25Sub(s) { return !s.m25has ? 'upload the RVU reports again to see it' : `${volInt(s.m25em)} of ${volInt(s.m25den)} office visits${s.m25n > s.m25em ? ` · ${volInt(s.m25n)} lines in all` : ''}${s.m25miss ? ' · some months not kept' : ''}`; }
 function chgM25KpiHTML(s, size) { return `<div class="kpi"><div class="label">Office visits with modifier 25</div><div class="value" style="font-size:${size || 22}px">${s.m25has ? chgM25Pct(s) : '—'}</div><span class="small">${chgM25Sub(s)}</span></div>`; }
 function chgSum(recs) {
