@@ -235,3 +235,11 @@ A month still in progress is never used. Providers with very small volumes are l
 ## Reports loaded and how current they are
 
 Settings, Backups & Data opens with a table of every outside report DocDock is built from: where it comes from, the newest date inside it, when it was last uploaded and by whom, and what it feeds. Home has a link to it, "How current is this data?". The six rows are the Referrals - All worklist, the Performing Provider RVU report, the clinic to procedure trace (the same RVU files), the imaging export, the surgical case export and finance's departmental operating statements.
+
+## Downstream impact
+
+**Reports, Downstream impact** turns the clinic to procedure trace around: instead of starting from a clinic, it starts from the surgeon. Pick one surgeon, several, a whole specialty or practice, or everyone, and it shows the cases they did, how many followed a visit at a clinic in the 30, 60, 90 or 180 days before, the hospital facility charges on those cases, and where the patients had been: by clinic, by clinic provider and by procedure. A fifth section lists the referrals the Meditech worklist records as sent to those surgeons.
+
+"Of a visit at" chooses which visits count: **Other clinics** (anywhere except the surgeon's own clinic, which is any clinic where they billed visits themselves), **Family medicine and urgent care**, or **Any clinic**. By surgeon counts each case once; by clinic and by clinic provider count a case once per clinic or provider, so they add up to more than the total. **Export to Excel** writes the same selection.
+
+The report needs the trace to be run on this version or later, because the trace now also keeps a row per surgeon and month. With an older trace it still opens, adds the counts up clinic by clinic, and says so. Like the rest of the trace it follows patients by name inside the browser and shows where a surgeon's patients had been, not proof of who referred them; the recorded referrals are the Referrals Sent section.

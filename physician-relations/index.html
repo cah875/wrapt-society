@@ -249,7 +249,7 @@
   .page-head:has(.rnav) .btn { min-height: 34px; padding: 4px 10px; font-size: 14px; font-weight: 600; color: var(--muted); background: none; border-color: transparent; box-shadow: none; }
   .page-head:has(.rnav) .btn:hover { color: var(--teal-dark); background: var(--teal-soft); border-color: transparent; }
   .page-head:has(.rnav) .btn svg { width: 16px; height: 16px; }
-  .rnav { order: 9; flex: 1 0 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .rnav { order: 9; flex: 1 0 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
   .rnav a { position: relative; display: flex; align-items: center; gap: 12px; padding: 12px 14px; min-height: 68px; border: 1.5px solid var(--border); border-top: 4px solid var(--c); border-radius: 12px; background: var(--surface); color: var(--text); text-decoration: none; box-shadow: var(--shadow); transition: transform .12s, box-shadow .12s, background .12s; }
   .rnav a:hover { transform: translateY(-2px); box-shadow: 0 5px 14px rgba(0,0,0,.12); background: var(--cs); text-decoration: none; }
   .rnav .rnav-ico { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--cs); color: var(--c); }
@@ -1354,6 +1354,7 @@ const ui = {
   fin: { group: 'clinic', period: 'ytd', sort: 'ebitda', dir: 1, pl: 'cy', open: {}, what: {}, showHosp: false, cost: 'finance', cmp: 'bu', code: {}, pay: null },
   bl: { loc: '', prov: '', month: '', sort: 'w', dir: -1, showAll: false, view: 'prof' },
   sec: {},
+  ds: { sel: null, label: '', src: 'out', allProv: false },
   pw: { win: 90 },
   ph: { tab: 'rel' },
   tidy: { field: 'specialty', from: '', into: '' },
@@ -1396,7 +1397,7 @@ function route() {
       break;
     }
     case 'activity': main.innerHTML = viewActivity(); updateActivityTable(); break;
-    case 'reports': { const sub = parts[1] || 'referrals'; main.innerHTML = sub === 'surgeons' ? viewScorecard(parts[2] || '') : sub === 'imaging' ? viewImaging(parts[2] || '') : sub === 'clinics' ? viewFinancials(parts[2] || '') : sub === 'billing' ? viewBilling() : viewReportsReferrals(); break; }
+    case 'reports': { const sub = parts[1] || 'referrals'; main.innerHTML = sub === 'surgeons' ? viewScorecard(parts[2] || '') : sub === 'imaging' ? viewImaging(parts[2] || '') : sub === 'clinics' ? viewFinancials(parts[2] || '') : sub === 'billing' ? viewBilling() : sub === 'downstream' ? viewDownstream() : viewReportsReferrals(); break; }
     case 'scorecard': location.hash = '#/reports/surgeons' + (parts[1] ? '/' + parts[1] : ''); return;
     case 'imaging': location.hash = '#/reports/imaging' + (parts[1] ? '/' + parts[1] : ''); return;
     case 'settings': main.innerHTML = viewSettings(); loadDigestStatus(); break;
@@ -4657,7 +4658,7 @@ function finStackSVG(months, groups, label) {
 /* ---------- views ---------- */
 function finSwitcher(which) {
   const tab = (key, href, label, ic, tip, c, cs) => `<a class="${which === key ? 'on' : ''}" href="${href}" style="--c:${c};--cs:${cs}"${which === key ? ' aria-current="page"' : ''}><span class="rnav-ico">${ico(ic)}</span><span class="rnav-txt"><b>${label}</b><small>${tip}</small></span></a>`;
-  return `<nav class="rnav" aria-label="Report">${tab('referrals', '#/reports', 'Referral tracking', 'i-route', 'Where referrals stand', '#146D8D', '#e3eff4')}${tab('surgeons', '#/reports/surgeons', 'Surgical volume', 'i-chart', 'Cases by surgeon and room', '#2f7f36', '#e8f4e9')}${tab('imaging', '#/reports/imaging', 'Imaging referrals', 'i-search', 'Who orders imaging', '#714F39', '#f2ece8')}${tab('clinics', '#/reports/clinics', 'Clinic financials', 'i-home', 'Profit and break-even', '#9a6410', '#fdf1dc')}${tab('billing', '#/reports/billing', 'Provider billing', 'i-list', 'Codes, RVUs and charges', '#44546a', '#e8ecf1')}</nav>`;
+  return `<nav class="rnav" aria-label="Report">${tab('referrals', '#/reports', 'Referral tracking', 'i-route', 'Where referrals stand', '#146D8D', '#e3eff4')}${tab('surgeons', '#/reports/surgeons', 'Surgical volume', 'i-chart', 'Cases by surgeon and room', '#2f7f36', '#e8f4e9')}${tab('imaging', '#/reports/imaging', 'Imaging referrals', 'i-search', 'Who orders imaging', '#714F39', '#f2ece8')}${tab('clinics', '#/reports/clinics', 'Clinic financials', 'i-home', 'Profit and break-even', '#9a6410', '#fdf1dc')}${tab('billing', '#/reports/billing', 'Provider billing', 'i-list', 'Codes, RVUs and charges', '#44546a', '#e8ecf1')}${tab('downstream', '#/reports/downstream', 'Downstream impact', 'i-arrow-right', 'Where surgeons\' cases come from', '#5b4b8a', '#ece9f5')}</nav>`;
 }
 /* Section cards: large buttons that split a long page into named parts. defs = [key, name, icon, one-line description]. */
 function secCur(g, defs) { const v = ui.sec[g]; return defs.some((d) => d[0] === v) ? v : defs[0][0]; }
@@ -5366,7 +5367,7 @@ function applyChargesImport(parsed, mainMonths) {
   meta.descs = Object.assign({}, meta.descs || {}, parsed.descs || {});
   meta.rates = Object.assign({}, meta.rates || {}, parsed.rates || {});
   meta.asOf = [meta.asOf || '', parsed.asOf || ''].sort().pop(); meta.importedAt = nowISO(); meta.importedBy = session.name;
-  db.charges = [meta, ...keep, ...recs, ...(db.charges || []).filter((r) => r.kind === 'path' || r.id === 'pwmeta')];
+  db.charges = [meta, ...keep, ...recs, ...(db.charges || []).filter((r) => pwIsTrace(r) || r.id === 'pwmeta')];
   saveDB(); toast(`Provider billing saved — ${[...pl.main].map(fmtMonth).join(', ')}${pl.spill.length ? ` plus late charges for ${pl.spill.map(fmtMonth).join(', ')}` : ''}`);
   if (ui.bl.view === 'path') ui.bl.view = 'prof';
   if (!location.hash.startsWith('#/reports/billing') && !location.hash.startsWith('#/reports/clinics')) location.hash = '#/reports/billing'; else rerender();
@@ -5548,8 +5549,9 @@ const PW_ASSIST = /^(AS|80|81|82|62)$/i;
 /* office, preventive, consult and transition-of-care visit codes: a same-day line counts as a visit only with one of these */
 const PW_VISIT_CODE = /^(992(0[2-5]|1[1-5])|9924[1-5]|9938[1-7]|9939[1-7]|9949[56]|G0402|G0438|G0439|S9083)$/i;
 /* The saved trace carries a format number. One saved in another format is treated as not there, so its numbers are never misread. */
-const PW_FORMAT = 3;
-function pwMeta() { const m = (db.charges || []).find((r) => r.id === 'pwmeta'); return m && (m.v === 2 || m.v === PW_FORMAT) ? m : null; }
+const PW_FORMAT = 4;   // 4 adds a row per surgeon and month (kind "pathsur") and each surgeon's own clinics; 2 and 3 are still read
+const pwIsTrace = (r) => r.kind === 'path' || r.kind === 'pathsur';
+function pwMeta() { const m = (db.charges || []).find((r) => r.id === 'pwmeta'); return m && [2, 3, PW_FORMAT].includes(m.v) ? m : null; }
 /* The procedure itself: a surgical-range CPT (10004 to 69990) or a screening colonoscopy HCPCS. Not anesthesia, imaging, lab or a visit. */
 const PW_PROC_CODE = /^([1-6]\d{4}|G0105|G0121)$/i;
 /* A cell is keyed "who did it|type|procedure code"; a format 2 trace has "who did it|type". */
@@ -5591,6 +5593,7 @@ function pwScan(text, fileName, st) {
       if (code) { const w = num(g('w')); (g('link') + ',' + acct).split(/[,\s]+/).forEach((t) => { if (!t) return; const cur = st.pro.get(t); if (!cur || w > cur.w) st.pro.set(t, { code, w }); }); }
       if (!PW_VISIT_ACCT.test(g('type')) || PW_NOT_SOURCE.test(loc) || g('link') || (g('mod') + ' ' + g('hmod')).split(/[\s,]+/).some((m) => PW_ASSIST.test(m))) continue;
       st.depts.add(finLocDept(loc));
+      { const pk = finLocDept(loc) || 'loc:' + loc; let pm = st.provPk.get(perf); if (!pm) st.provPk.set(perf, pm = new Map()); pm.set(pk, (pm.get(pk) || 0) + 1); }   // where each provider sees patients, to know a surgeon's own clinic
       let v = st.visits.get(name); if (!v) st.visits.set(name, v = new Map());
       const k = perf + '\u0001' + loc; let s = v.get(k); if (!s) v.set(k, s = new Map());
       s.set(date, s.get(date) || PW_VISIT_CODE.test(g('cpt')) || PW_VISIT_CODE.test(g('hcpcs')));   // date -> was an office visit billed that day
@@ -5612,13 +5615,19 @@ function pwScan(text, fileName, st) {
 function pwLink(st) {
   const recs = new Map(), stats = { procs: 0, named: 0, used: {}, byType: {}, traced: [0, 0, 0, 0], procFrom: '', procTo: '', ch: 0 };
   const add = (key, base, xk, b, a) => { let r = recs.get(key); if (!r) recs.set(key, r = { ...base, x: {} }); const v = r.x[xk] = r.x[xk] || Array(8).fill(0); v[b * 2]++; v[b * 2 + 1] += a.ch; };
+  /* per surgeon and month: every case, then the cases that followed a visit, each case once, by days since the visit, counted three ways:
+     at any clinic, at a clinic other than the surgeon's own, and at family medicine or urgent care */
+  const sur = new Map(), homes = {};
+  const surCell = (att, pm, k) => { const key = att + '\u0001' + pm; let r = sur.get(key); if (!r) sur.set(key, r = { att, pm, x: {} }); return r.x[k] = r.x[k] || Array(26).fill(0); };
+  const homeOf = (att, ap) => { if (homes[att]) return homes[att]; const h = homes[att] = new Set(); if (ap.last && st.provPk) st.provPk.forEach((m, perf) => { if (samePerson(chgProviderParts(perf), ap)) m.forEach((n, pk) => { if (n >= 5) h.add(pk); }); }); return h; };
   st.accts.forEach((a, acctKey) => {
     const T = pwProcType(a); if (!T) return;
     const code = (st.pro.get(acctKey) || {}).code || a.fcode || ''; if (code) { stats.named++; stats.used[code] = 1; }
     stats.procs++; stats.byType[T] = (stats.byType[T] || 0) + 1; stats.ch += a.ch;
     if (!stats.procFrom || a.date < stats.procFrom) stats.procFrom = a.date; if (a.date > stats.procTo) stats.procTo = a.date;
+    const att = pwTop(a.atts), ap = chgAttParts(att), pd = pwDay(a.date), pm = a.date.slice(0, 7), xk = att + '|' + T + '|' + code, perPlace = {}, perProv = {}; let best = 9, bestOut = 9, bestPc = 9;
+    const home = homeOf(att, ap), sv = surCell(att, pm, T + '|' + code); sv[0]++; sv[1] += a.ch;
     const v = st.visits.get(a.name); if (!v) return;
-    const att = pwTop(a.atts), ap = chgAttParts(att), pd = pwDay(a.date), pm = a.date.slice(0, 7), xk = att + '|' + T + '|' + code, perPlace = {}, perProv = {}; let best = 9;
     v.forEach((dates, k) => {
       const [prov, loc] = k.split('\u0001'); if (att && samePerson(chgProviderParts(prov), ap)) return;
       /* the latest visit before the procedure; a line on the day itself counts only when an office visit was billed that day */
@@ -5628,8 +5637,9 @@ function pwLink(st) {
       /* a clinic can bill under more than one location name: a provider gets the case once per clinic */
       const vk = prov + '\u0001' + pk; if (!perProv[vk] || b < perProv[vk].b) perProv[vk] = { b, prov, loc: label, dept };
       if (!perPlace[pk] || b < perPlace[pk].b) perPlace[pk] = { b, loc: label, dept };
-      if (b < best) best = b;
+      if (b < best) best = b; if (!home.has(pk) && b < bestOut) bestOut = b; if (REF_PRIMARY_DEPTS.includes(dept) && b < bestPc) bestPc = b;
     });
+    [best, bestOut, bestPc].forEach((b, i) => { if (b < 4) { sv[2 + i * 8 + b * 2]++; sv[3 + i * 8 + b * 2] += a.ch; } });
     Object.entries(perProv).forEach(([vk, o]) => add(vk + '\u0001' + pm, { provider: o.prov, pk: vk, loc: o.loc, dept: o.dept, pm }, xk, o.b, a));
     /* once per clinic, however many of its providers the patient saw: these are the totals */
     Object.entries(perPlace).forEach(([pk, o]) => add('all\u0001' + pk + '\u0001' + pm, { all: 1, loc: o.loc, dept: o.dept, pm }, xk, o.b, a));
@@ -5640,12 +5650,14 @@ function pwLink(st) {
     const p = r.all ? null : chgMatchPhysician(r.provider), { pk, ...rest } = r;
     return { id: r.all ? `pwd_${chgHash(key)}_${r.pm}` : `pw_${chgHash(pk)}_${chgSlug(r.provider).slice(0, 18)}_${r.pm}`, kind: 'path', ...rest, ...(r.all ? {} : { physicianId: p ? p.id : '' }) };
   });
+  sur.forEach((r) => { Object.values(r.x).forEach((v) => v.forEach((n, i) => { v[i] = Math.round(n); })); out.push({ id: `pws_${chgHash(r.att)}_${chgSlug(r.att).slice(0, 18)}_${r.pm}`, kind: 'pathsur', att: r.att, pm: r.pm, x: r.x }); });
+  stats.home = Object.fromEntries(Object.entries(homes).filter(([, h]) => h.size).map(([att, h]) => [att, [...h]]));
   return { records: out, stats };
 }
 async function importPathways(files) {
   if (!isAdmin()) { toast('Only the administrator can run the trace.', 'err'); return; }
   const list = [...files]; if (!list.length) return;
-  const st = { visits: new Map(), accts: new Map(), pro: new Map(), codes: {}, files: [], depts: new Set(), visitFrom: '', visitTo: '' };
+  const st = { visits: new Map(), accts: new Map(), pro: new Map(), provPk: new Map(), codes: {}, files: [], depts: new Set(), visitFrom: '', visitTo: '' };
   importBusy++;
   try { for (let i = 0; i < list.length; i++) { toast(`Reading file ${i + 1} of ${list.length}…`); await new Promise((r) => setTimeout(r, 30)); pwScan(await list[i].text(), list[i].name, st); } }
   catch (e) { toast(`${list[st.files.length] ? list[st.files.length].name + ': ' : ''}that file could not be read: ` + (e && e.message ? e.message : e), 'err'); return; }
@@ -5654,7 +5666,7 @@ async function importPathways(files) {
   if (!stats.procs) { toast('No surgery, endoscopy or procedure accounts were found in those files.', 'err'); return; }
   const months = [...new Set(st.files.flatMap((f) => f.months))].sort(), unique = records.filter((r) => r.all);
   const top = Object.values(unique.reduce((o, r) => { const s = pwSum([r], 90), a = o[r.dept || r.loc] = o[r.dept || r.loc] || { l: r.loc, n: 0, ch: 0 }; a.n += s.n; a.ch += s.ch; return o; }, {})).filter((a) => a.n).sort((a, b) => b.n - a.n).slice(0, 8);
-  const meta = { id: 'pwmeta', kind: 'pathmeta', v: PW_FORMAT, named: stats.named, codes: Object.fromEntries(Object.keys(stats.used).filter((c) => st.codes[c]).map((c) => [c, st.codes[c]])), depts: [...st.depts].filter(Boolean).sort(), files: st.files.map((f) => ({ from: f.from, to: f.to, lines: f.lines })), months, visitFrom: st.visitFrom, visitTo: st.visitTo, procFrom: stats.procFrom, procTo: stats.procTo, procs: stats.procs, byType: stats.byType, traced: stats.traced, importedAt: nowISO(), importedBy: session.name };
+  const meta = { id: 'pwmeta', kind: 'pathmeta', v: PW_FORMAT, named: stats.named, codes: Object.fromEntries(Object.keys(stats.used).filter((c) => st.codes[c]).map((c) => [c, st.codes[c]])), depts: [...st.depts].filter(Boolean).sort(), files: st.files.map((f) => ({ from: f.from, to: f.to, lines: f.lines })), months, visitFrom: st.visitFrom, visitTo: st.visitTo, procFrom: stats.procFrom, procTo: stats.procTo, procs: stats.procs, byType: stats.byType, traced: stats.traced, home: stats.home || {}, importedAt: nowISO(), importedBy: session.name };
   const body = `
     <p><b>${list.length}</b> report file${list.length === 1 ? '' : 's'} read, covering ${months.length ? `${esc(fmtMonth(months[0]))}${months.length > 1 ? ' to ' + esc(fmtMonth(months[months.length - 1])) : ''}` : 'no full month'}. <b>${volInt(stats.procs)}</b> surgery, endoscopy and procedure ${stats.procs === 1 ? 'case was' : 'cases were'} found, with <b>${finShort(stats.ch)}</b> of hospital facility charges.</p>
     ${list.length === 1 ? `<div class="notice info" style="margin:10px 0">${ico('i-info')}<div><b>One month on its own finds very little.</b> Most procedures happen weeks after the clinic visit, so the visit is usually in an earlier month's file. Cancel, then pick every monthly RVU report together (hold Ctrl or Shift, or Command on a Mac, while you click them).</div></div>` : ''}
@@ -5669,7 +5681,7 @@ async function importPathways(files) {
   openModal({ title: 'Trace patients from clinic to procedure — review before saving', wide: true, body, submitLabel: 'Save the trace', onSubmit: () => { applyPathways(meta, records); return true; } });
 }
 function applyPathways(meta, records) {
-  db.charges = [...(db.charges || []).filter((r) => r.kind !== 'path' && r.id !== 'pwmeta'), meta, ...records];
+  db.charges = [...(db.charges || []).filter((r) => !pwIsTrace(r) && r.id !== 'pwmeta'), meta, ...records];
   saveDB(); toast(`Trace saved: ${volInt(meta.procs)} procedure ${meta.procs === 1 ? 'case' : 'cases'} read, ${volInt(meta.traced[3])} followed back to a clinic visit within 180 days`);
   ui.bl.view = 'path'; if (location.hash.startsWith('#/reports/clinics')) rerender(); else if (location.hash === '#/reports/billing') rerender(); else location.hash = '#/reports/billing';
 }
@@ -5677,7 +5689,7 @@ function applyPathways(meta, records) {
 function clearPathways() {
   if (!isAdmin()) return;
   openModal({ title: 'Remove the clinic to procedure trace?', narrow: true, danger: true, submitLabel: 'Remove the trace', body: '<p>This removes the saved counts and charges for every clinic. Provider billing and everything else stay as they are. You can run the trace again at any time from the RVU report files.</p>',
-    onSubmit: () => { db.charges = (db.charges || []).filter((r) => r.kind !== 'path' && r.id !== 'pwmeta'); saveDB(); toast('Trace removed'); rerender(); return true; } });
+    onSubmit: () => { db.charges = (db.charges || []).filter((r) => !pwIsTrace(r) && r.id !== 'pwmeta'); saveDB(); toast('Trace removed'); rerender(); return true; } });
 }
 function pwSum(recs, win) {
   const nb = Math.max(1, PW_BUCKETS.indexOf(win) + 1), z = () => ({ n: 0, ch: 0 });
@@ -6240,6 +6252,164 @@ async function exportClinicExcel() {
     ['A quarter is worked out from its own three months, so its break-even and per-visit figures are for that quarter alone.'],
     ...about.map((t) => [t]), [XL_PRIVACY_NOTE]], [160]);
   XLSX.writeFile(wb, `clinic-${chgSlug(rec.label)}-${todayISO()}.xlsx`);
+}
+/* ============================================================================================
+   Downstream impact: the clinic to procedure trace turned around. Pick surgeons (one, several, a specialty, a practice or
+   everyone) and see how many of their cases followed a visit at a clinic, which clinics and clinic providers those patients
+   had seen, what was done, and the referrals Meditech shows as sent to them.
+   The trace keeps one row per surgeon and month (kind "pathsur"): every case they did, and how many followed a visit, each
+   case once, counted three ways: at any clinic, at a clinic other than the surgeon's own, and at family medicine or urgent care.
+   ============================================================================================ */
+const DS_SRC = [['out', 'Other clinics', 'not the surgeon\'s own clinic'], ['pc', 'Family medicine and urgent care', 'primary care and urgent care only'], ['all', 'Any clinic', 'the surgeon\'s own clinic included']];
+function dsSur() { return pwMeta() ? (db.charges || []).filter((r) => r.kind === 'pathsur') : []; }
+function dsSrc() { return DS_SRC.some((x) => x[0] === ui.ds.src) ? ui.ds.src : 'out'; }
+const dsPlaceKey = (r) => r.dept || 'loc:' + r.loc;
+let dsMemo = null;
+function dsSurgeons() {
+  if (dsMemo && dsMemo.c === db.charges && dsMemo.n === db.charges.length && dsMemo.p === db.physicians.length) return dsMemo.list;
+  const meta = pwMeta() || {}, map = {}, touch = (att) => map[att] || (map[att] = { att, n: 0, ch: 0 }), sur = dsSur();
+  sur.forEach((r) => Object.values(r.x || {}).forEach((v) => { const s = touch(r.att); s.n += v[0] || 0; s.ch += v[1] || 0; }));
+  if (!sur.length) pwRaw().forEach((r) => { if (r.all) Object.keys(r.x || {}).forEach((xk) => touch(pwKey(xk).att)); });
+  const vols = volRecords().map((rec) => ({ parts: volNameParts(rec.surgeon), spec: volSpecialty(rec) })).filter((x) => x.parts && x.parts.last && x.spec !== 'Not specified');
+  const list = Object.values(map).map((s) => {
+    const p = s.att ? chgAttPhysician(s.att) : null, parts = chgAttParts(s.att), v = !p || !p.specialty ? vols.find((x) => samePerson(x.parts, parts)) : null;
+    return { ...s, p, name: !s.att ? 'Attending not recorded' : p ? physName(p) : pwAttName(s.att), spec: (p && p.specialty) || (v && v.spec) || 'Not specified', practice: (p && p.practice) || '', home: (meta.home || {})[s.att] || [] };
+  }).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+  { const key = (t) => t.toLowerCase().replace(/\s*\(.*?\)/g, '').replace(/[^a-z ]/g, '').replace(/s$/, '').trim(), seen = {}; list.forEach((x) => { const k = key(x.spec); (seen[k] = seen[k] || {})[x.spec] = ((seen[k] || {})[x.spec] || 0) + 1; }); list.forEach((x) => { const o = seen[key(x.spec)]; x.spec = Object.keys(o).sort((a, b) => o[b] - o[a] || a.length - b.length)[0]; }); }
+  dsMemo = { c: db.charges, n: db.charges.length, p: db.physicians.length, list }; return list;
+}
+function dsChosen() { const list = dsSurgeons(); if (!ui.ds.sel) return list; const set = new Set(ui.ds.sel); const hit = list.filter((s) => set.has(s.att)); return hit.length ? hit : list; }
+function dsGroups() { const list = dsSurgeons(), by = (f) => { const o = {}; list.forEach((s) => { const k = f(s); if (k) (o[k] = o[k] || []).push(s.att); }); return Object.entries(o).sort((a, b) => a[0].localeCompare(b[0])); }; return { spec: by((s) => s.spec), practice: by((s) => s.practice) }; }
+/* Adds everything up for the chosen surgeons, the look-back window and where the visit has to have been. */
+function dsCompute() {
+  const meta = pwMeta(), win = pwWindow(), nb = Math.max(1, PW_BUCKETS.indexOf(win) + 1), src = dsSrc(), si = src === 'all' ? 0 : src === 'out' ? 1 : 2;
+  const all = dsSurgeons(), chosen = dsChosen(), sur = dsSur(), hasSur = sur.length > 0, z = () => ({ n: 0, ch: 0 }), g3 = () => ({ surg: z(), endo: z(), other: z() }), put = (o, n, ch) => { o.n += n; o.ch += ch; };
+  const grpOf = (T) => (PW_GROUPS.find((g) => g[2].includes(T)) || PW_GROUPS[2])[0], by = {}, homeOf = {};
+  chosen.forEach((s) => { by[s.att] = { s, tot: z(), fol: z(), g: g3(), clinics: {} }; homeOf[s.att] = new Set(s.home); });
+  const T = { tot: z(), fol: z(), g: g3(), procs: {}, months: {}, buckets: PW_BUCKETS.map(z) };
+  sur.forEach((r) => { const o = by[r.att]; if (!o) return; Object.entries(r.x || {}).forEach(([k, v]) => {
+    const i = k.indexOf('|'), Ty = k.slice(0, i), code = k.slice(i + 1), grp = grpOf(Ty); put(o.tot, v[0] || 0, v[1] || 0); put(T.tot, v[0] || 0, v[1] || 0);
+    const m = T.months[r.pm] = T.months[r.pm] || { tot: z(), fol: z() }; put(m.tot, v[0] || 0, v[1] || 0);
+    const q = T.procs[k] = T.procs[k] || { T: Ty, code, tot: z(), fol: z(), atts: {} }; put(q.tot, v[0] || 0, v[1] || 0);
+    for (let b = 0; b < 4; b++) { const n = v[2 + si * 8 + b * 2] || 0, ch = v[3 + si * 8 + b * 2] || 0; if (!n && !ch) continue; put(T.buckets[b], n, ch); if (b >= nb) continue; put(o.fol, n, ch); put(o.g[grp], n, ch); put(T.fol, n, ch); put(T.g[grp], n, ch); put(m.fol, n, ch); put(q.fol, n, ch); q.atts[r.att] = (q.atts[r.att] || 0) + n; }
+  }); });
+  const okPlace = (att, r) => (src === 'all' ? true : src === 'pc' ? REF_PRIMARY_DEPTS.includes(r.dept) : !homeOf[att].has(dsPlaceKey(r)));
+  const clinics = {}, provs = {};
+  pwRecords().forEach((r) => Object.entries(r.x || {}).forEach(([xk, v]) => {
+    const k = pwKey(xk), o = by[k.att]; if (!o || !okPlace(k.att, r)) return; let n = 0, ch = 0; for (let b = 0; b < nb; b++) { n += v[b * 2] || 0; ch += v[b * 2 + 1] || 0; } if (!n && !ch) return;
+    const key = dsPlaceKey(r), grp = grpOf(k.T);
+    if (r.all) {
+      const c = clinics[key] = clinics[key] || { key, dept: r.dept, loc: r.loc, ...z(), g: g3(), atts: {} }; put(c, n, ch); put(c.g[grp], n, ch); c.atts[k.att] = (c.atts[k.att] || 0) + n; o.clinics[key] = (o.clinics[key] || 0) + n;
+      if (!hasSur) { put(o.fol, n, ch); put(o.g[grp], n, ch); put(T.fol, n, ch); put(T.g[grp], n, ch); const m = T.months[r.pm] = T.months[r.pm] || { tot: z(), fol: z() }; put(m.fol, n, ch); const pk = k.T + '|' + k.code, q = T.procs[pk] = T.procs[pk] || { T: k.T, code: k.code, tot: z(), fol: z(), atts: {} }; put(q.fol, n, ch); q.atts[k.att] = (q.atts[k.att] || 0) + n; }
+    } else { const pkey = r.provider + '\u0001' + key, p = provs[pkey] = provs[pkey] || { provider: r.provider, physicianId: r.physicianId, dept: r.dept, loc: r.loc, ...z(), g: g3(), atts: {} }; put(p, n, ch); put(p.g[grp], n, ch); p.atts[k.att] = (p.atts[k.att] || 0) + n; }
+  }));
+  return { meta, win, src, si, all, chosen, by, T, clinics: Object.values(clinics).sort((a, b) => b.n - a.n || b.ch - a.ch), provs: Object.values(provs).sort((a, b) => b.n - a.n || b.ch - a.ch), hasSur };
+}
+/* Referrals in the Meditech worklist that name one of the chosen surgeons as who the patient was sent to. */
+function dsReferrals(chosen, since) {
+  const idx = {}, byId = {}; chosen.forEach((s) => { const parts = chgAttParts(s.att); if (!parts.last) return; (idx[nameLastTok(parts.last)] = idx[nameLastTok(parts.last)] || []).push({ s, parts }); if (s.p) byId[s.p.id] = s; });
+  const clinicOf = refClinicIndex(), rows = [];
+  db.referrals.forEach((r) => r.legs.forEach((l) => {
+    if (!l.sentDate || (since && l.sentDate < since)) return; const to = l.to || {}; let s = to.physicianId ? byId[to.physicianId] : null;
+    if (!s) { const lp = refLabelParts(to.label); if (lp) { const c = (idx[nameLastTok(lp.last)] || []).find((x) => samePerson(x.parts, lp)); if (c) s = c.s; } }
+    if (!s) return; const { dept, name } = clinicOf(l), st = legStage(l);
+    rows.push({ r, l, s, dept, from: name || (l.from && l.from.label) || 'Not recorded', fromId: (l.from && l.from.physicianId) || '', order: refOrderText(l), stage: st === 'lost' ? 'lost' : st === 'resulted' || st === 'completed' ? 'done' : st === 'scheduled' ? 'sched' : 'open' });
+  }));
+  return rows;
+}
+const dsClinicName = (c) => (c.dept && (FIN_DEPT_LABELS[c.dept] || (finDept(c.dept) || {}).label)) || c.loc || 'Not recorded';
+const dsTopAtt = (o, list) => { const e = Object.entries(o).sort((a, b) => b[1] - a[1])[0]; if (!e) return ''; const s = list.find((x) => x.att === e[0]); return `${s ? s.name : pwAttName(e[0])}${Object.keys(o).length > 1 ? ` (${volInt(e[1])})` : ''}`; };
+function dsSelectionText() { const all = dsSurgeons(), ch = dsChosen(); return !ui.ds.sel || ch.length === all.length ? `All ${all.length} surgeons and proceduralists` : ui.ds.label ? `${ui.ds.label} (${ch.length})` : ch.length === 1 ? ch[0].name : `${ch.length} surgeons`; }
+function viewDownstream() {
+  const meta = pwMeta(), actions = `${meta ? `<button class="btn" data-act="print">${ico('i-print')}Print</button><button class="btn" data-act="ds-xlsx">${ico('i-download')}Export to Excel</button>` : ''}`;
+  const head = finHead('Downstream impact', 'Where each surgeon\'s cases came from: the clinic visits before the procedure, and the referrals sent to them.', 'downstream', actions);
+  if (!meta || !pwRaw().length) return head + `<div class="card empty"><p style="margin:0 0 8px;font-size:17px"><b>This report is built from the clinic to procedure trace, which has not been run yet.</b></p><p class="muted" style="max-width:660px;margin:0 auto">${isAdmin() ? 'Open <a href="#/reports/billing" data-act="bl-view" data-v="path">Provider billing, Clinic to procedure</a>, choose <b>Trace patients to procedures</b> and pick every monthly RVU report file together.' : 'Ask the administrator to run the trace from the monthly RVU report files.'}</p></div>`;
+  const D = dsCompute(), { T, win, chosen, all, hasSur } = D, G = dsGroups(), srcDef = DS_SRC.find((x) => x[0] === D.src);
+  const refs = dsReferrals(chosen, meta.visitFrom || ''), rt = refFindTally(refs), dash = '<span class="muted">—</span>', cnt = (v) => (v ? volInt(v) : dash), money = (v) => (v ? finMoney(v) : dash), share = (a, b) => (b ? finPctText(finPct(a, b)) : '—');
+  const picked = ui.ds.sel && chosen.length !== all.length, chips = picked && chosen.length <= 8 ? chosen.map((s) => `<span class="tag" style="margin:0 6px 6px 0">${esc(s.name)} <button class="btn link" data-act="ds-drop" data-att="${esc(s.att)}" aria-label="Remove ${esc(s.name)}" style="margin-left:4px">×</button></span>`).join('') : '';
+  const filter = `<div class="card no-print" style="margin-bottom:14px"><div class="pair fbar" style="display:flex;gap:14px 22px;flex-wrap:wrap;align-items:flex-end">
+        <label><span>Surgeons</span><span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn" data-act="ds-pick">${ico('i-people')}${esc(dsSelectionText())}</button>${picked ? '<button class="btn link" data-act="ds-all">Show everyone</button>' : ''}</span></label>
+        <label><span>Or pick a whole group</span><select data-change="ds-group"><option value="">Choose a specialty or practice…</option><option value="all">All surgeons and proceduralists</option><optgroup label="By specialty">${G.spec.map(([k, a]) => `<option value="s:${esc(k)}">${esc(k)} (${a.length})</option>`).join('')}</optgroup>${G.practice.length ? `<optgroup label="By practice">${G.practice.map(([k, a]) => `<option value="p:${esc(k)}">${esc(k)} (${a.length})</option>`).join('')}</optgroup>` : ''}</select></label>
+        <label><span>Procedure within</span>${pwWinToggle()}</label>
+        <label><span>Of a visit at</span><div class="toggle" style="flex-wrap:wrap">${DS_SRC.map(([k, l, t]) => `<button class="${D.src === k ? 'on' : ''}" data-act="ds-src" data-v="${k}" title="${esc(t)}">${l}</button>`).join('')}</div></label>
+      </div>${chips ? `<div style="margin-top:12px">${chips}</div>` : ''}</div>`;
+  const where = D.src === 'out' ? 'a clinic other than the surgeon\'s own' : D.src === 'pc' ? 'family medicine or urgent care' : 'any clinic';
+  const story = `<p style="font-size:16px;line-height:1.5;margin:0 0 14px"><b>${esc(dsSelectionText())}</b> did ${hasSur ? `<b>${volInt(T.tot.n)}</b> surgery, endoscopy and procedure cases in the months traced. <b>${volInt(T.fol.n)}</b> of them (${share(T.fol.n, T.tot.n)}) followed a visit at ${where} in the ${win} days before` : `<b>${volInt(T.fol.n)}</b> cases that followed a visit at ${where} in the ${win} days before`}, with <b>${finShort(T.fol.ch)}</b> of hospital facility charges.${refs.length ? ` Meditech also shows <b>${volInt(rt.n)}</b> referral${rt.n === 1 ? '' : 's'} sent to ${chosen.length === 1 ? 'them' : 'these surgeons'}.` : ''}</p>`;
+  const kpis = [
+    ...(hasSur ? [{ l: 'Cases done', v: volInt(T.tot.n), c: `${finShort(T.tot.ch)} facility charges` }] : []),
+    { l: `Followed a clinic visit, ${win} days`, v: volInt(T.fol.n), c: hasSur ? `${share(T.fol.n, T.tot.n)} of their cases` : 'summed by clinic' },
+    { l: 'Facility charges on those', v: finShort(T.fol.ch), c: T.fol.n ? `${finShort(T.fol.ch / T.fol.n)} a case` : '' },
+    { l: 'Surgery', v: volInt(T.g.surg.n), c: finShort(T.g.surg.ch) }, { l: 'Endoscopy', v: volInt(T.g.endo.n), c: finShort(T.g.endo.ch) }, { l: 'Pain and other procedures', v: volInt(T.g.other.n), c: finShort(T.g.other.ch) },
+    { l: 'Referrals sent to them in Meditech', v: db.referrals.length ? volInt(rt.n) : '—', c: db.referrals.length ? `${volInt(rt.done)} done · ${volInt(rt.open + rt.sched)} open · ${volInt(rt.lost)} dropped` : 'no worklist loaded' },
+  ];
+  const gh = 'style="text-align:center;white-space:normal;border-bottom:1px solid var(--border)"', gHead = PW_GROUPS.map(([, l]) => `<th colspan="2" ${gh}>${l}</th>`).join(''), gSub = PW_GROUPS.map(() => '<th class="num">Cases</th><th class="num">Charges</th>').join(''), gCells = (g) => PW_GROUPS.map(([k]) => `<td class="num">${cnt(g[k].n)}</td><td class="num">${money(g[k].ch)}</td>`).join('');
+  const rowsSur = Object.values(D.by).filter((o) => o.tot.n || o.fol.n).sort((a, b) => b.fol.n - a.fol.n || b.fol.ch - a.fol.ch);
+  const topClinic = (o) => { const e = Object.entries(o.clinics).sort((a, b) => b[1] - a[1])[0]; if (!e) return ''; const c = D.clinics.find((x) => x.key === e[0]); return c ? `${esc(dsClinicName(c))} <span class="muted">(${volInt(e[1])})</span>` : ''; };
+  const surTable = rowsSur.length ? `<div class="table-wrap"><table class="breakdown bill tight"><thead><tr><th rowspan="2">Surgeon or proceduralist</th>${hasSur ? '<th rowspan="2" class="num" style="white-space:normal">Cases done</th>' : ''}<th rowspan="2" class="num" style="white-space:normal">Followed a clinic visit</th>${hasSur ? '<th rowspan="2" class="num" style="white-space:normal">Share of their cases</th>' : ''}${gHead}<th rowspan="2" class="num" style="white-space:normal">Total charges</th><th rowspan="2" style="white-space:normal">Most often seen first at</th></tr><tr>${gSub}</tr></thead>
+      <tbody>${rowsSur.map((o) => `<tr><td>${o.s.p ? `<a href="#/physician/${o.s.p.id}"><b>${esc(o.s.name)}</b></a>` : `<b>${esc(o.s.name)}</b>`}<div class="sub">${esc([o.s.spec === 'Not specified' ? '' : o.s.spec, o.s.practice].filter(Boolean).join(' · '))}</div></td>${hasSur ? `<td class="num">${volInt(o.tot.n)}</td>` : ''}<td class="num"><b>${volInt(o.fol.n)}</b></td>${hasSur ? `<td class="num">${share(o.fol.n, o.tot.n)}</td>` : ''}${gCells(o.g)}<td class="num"><b>${money(o.fol.ch)}</b></td><td style="white-space:normal">${topClinic(o)}</td></tr>`).join('')}
+        <tr class="total-row"><td><b>${rowsSur.length} shown${hasSur ? ', each case once' : ''}</b></td>${hasSur ? `<td class="num"><b>${volInt(T.tot.n)}</b></td>` : ''}<td class="num"><b>${volInt(T.fol.n)}</b></td>${hasSur ? `<td class="num"><b>${share(T.fol.n, T.tot.n)}</b></td>` : ''}${PW_GROUPS.map(([k]) => `<td class="num"><b>${volInt(T.g[k].n)}</b></td><td class="num"><b>${finMoney(T.g[k].ch)}</b></td>`).join('')}<td class="num"><b>${finMoney(T.fol.ch)}</b></td><td></td></tr></tbody></table></div>` : '<p class="empty" style="margin:0">No cases for this selection.</p>';
+  const clinTable = D.clinics.length ? `<div class="table-wrap"><table class="breakdown bill tight"><thead><tr><th rowspan="2">Clinic the patient was seen at first</th><th rowspan="2" class="num">Cases</th>${gHead}<th rowspan="2" class="num" style="white-space:normal">Total charges</th><th rowspan="2" style="white-space:normal">Mostly went to</th></tr><tr>${gSub}</tr></thead>
+      <tbody>${D.clinics.map((c) => { const d = c.dept ? finDept(c.dept) : null; return `<tr><td>${d ? `<a href="#/reports/clinics/${encodeURIComponent(c.dept)}"><b>${esc(dsClinicName(c))}</b></a>` : `<b>${esc(dsClinicName(c))}</b>`}${REF_PRIMARY_DEPTS.includes(c.dept) ? '<div class="sub">family medicine or urgent care</div>' : ''}</td><td class="num"><b>${volInt(c.n)}</b></td>${gCells(c.g)}<td class="num"><b>${money(c.ch)}</b></td><td style="white-space:normal">${esc(dsTopAtt(c.atts, all))}</td></tr>`; }).join('')}</tbody></table></div>
+      <p class="help" style="margin:10px 0 0">Each case is counted once per clinic. A patient seen at two clinics before a procedure counts under both, so these rows add up to more than the total above.</p>` : '<p class="empty" style="margin:0">No clinic visits before these cases for this selection.</p>';
+  const provRows = ui.ds.allProv ? D.provs : D.provs.slice(0, 40);
+  const provTable = D.provs.length ? `<div class="table-wrap"><table class="breakdown bill tight"><thead><tr><th rowspan="2">Clinic provider seen before the procedure</th><th rowspan="2">Clinic</th><th rowspan="2" class="num">Cases</th>${gHead}<th rowspan="2" class="num" style="white-space:normal">Total charges</th><th rowspan="2" style="white-space:normal">Mostly went to</th></tr><tr>${gSub}</tr></thead>
+      <tbody>${provRows.map((p) => { const ph = (p.physicianId && getPhys(p.physicianId)) || null; return `<tr><td>${ph ? `<a href="#/physician/${ph.id}"><b>${esc(p.provider)}</b></a>` : `<b>${esc(p.provider)}</b>`}</td><td>${esc(dsClinicName(p))}</td><td class="num"><b>${volInt(p.n)}</b></td>${gCells(p.g)}<td class="num"><b>${money(p.ch)}</b></td><td style="white-space:normal">${esc(dsTopAtt(p.atts, all))}</td></tr>`; }).join('')}</tbody></table></div>
+      ${D.provs.length > provRows.length ? `<p style="margin:10px 0 0"><button class="btn sm" data-act="ds-all-prov">Show all ${D.provs.length} clinic providers</button></p>` : ''}
+      <p class="help" style="margin:10px 0 0">A patient who saw two providers before a procedure counts under each of them.</p>` : '<p class="empty" style="margin:0">No clinic providers for this selection.</p>';
+  const procs = Object.values(T.procs).filter((q) => q.fol.n).sort((a, b) => b.fol.n - a.fol.n || b.fol.ch - a.fol.ch);
+  const procTable = procs.length ? `<div class="table-wrap"><table class="breakdown tight"><thead><tr><th>Procedure</th><th>Code</th><th>Type</th>${hasSur ? '<th class="num" style="white-space:normal">Cases done</th>' : ''}<th class="num" style="white-space:normal">Followed a clinic visit</th><th class="num">Facility charges</th><th class="num">Per case</th><th style="white-space:normal">Mostly done by</th></tr></thead>
+      <tbody>${procs.map((q) => `<tr><td style="white-space:normal">${q.code ? `<b>${esc(pwProcName(q.code) || 'No description in the report')}</b>` : '<span class="muted">Not named in the report</span>'}</td><td class="mono">${esc(q.code)}</td><td>${esc(PW_TYPES[q.T] || q.T)}</td>${hasSur ? `<td class="num">${volInt(q.tot.n)}</td>` : ''}<td class="num"><b>${volInt(q.fol.n)}</b></td><td class="num">${finMoney(q.fol.ch)}</td><td class="num">${finMoney(q.fol.ch / q.fol.n)}</td><td style="white-space:normal">${esc(dsTopAtt(q.atts, all))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty" style="margin:0">No procedures for this selection.</p>';
+  const rBy = {}; refs.forEach((x) => { const k = x.dept || 'x:' + x.from; (rBy[k] = rBy[k] || { dept: x.dept, from: x.from, list: [] }).list.push(x); });
+  const rRows = Object.values(rBy).map((o) => ({ ...o, t: refFindTally(o.list) })).sort((a, b) => b.t.n - a.t.n);
+  const refTable = !db.referrals.length ? '<p class="empty" style="margin:0">No referral worklist has been loaded yet.</p>' : refs.length ? `<p class="small muted" style="margin:0 0 12px">Referrals in the Meditech worklist that name ${chosen.length === 1 ? 'this surgeon' : 'one of these surgeons'} as who the patient was sent to, sent since ${fmtDate(meta.visitFrom)}. These are recorded referrals, so unlike the visit counts they do show who sent the patient.</p>
+      <div class="table-wrap"><table class="breakdown tight"><thead><tr><th>Sent from</th><th class="num">Referrals</th><th class="num">Done</th><th class="num">Scheduled</th><th class="num">Not yet scheduled</th><th class="num">Dropped</th><th style="white-space:normal">Mostly sent to</th></tr></thead>
+      <tbody>${rRows.map((o) => { const to = {}; o.list.forEach((x) => { to[x.s.att] = (to[x.s.att] || 0) + 1; }); const d = o.dept ? finDept(o.dept) : null, label = o.dept ? (FIN_DEPT_LABELS[o.dept] || (d || {}).label || o.from) : o.from; return `<tr><td>${d ? `<a href="#/reports/clinics/${encodeURIComponent(o.dept)}"><b>${esc(label)}</b></a>` : `<b>${esc(label)}</b>`}</td><td class="num"><b>${volInt(o.t.n)}</b></td><td class="num">${cnt(o.t.done)}</td><td class="num">${cnt(o.t.sched)}</td><td class="num">${cnt(o.t.open)}</td><td class="num">${cnt(o.t.lost)}</td><td style="white-space:normal">${esc(dsTopAtt(to, all))}</td></tr>`; }).join('')}
+        <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${volInt(rt.n)}</b></td><td class="num"><b>${volInt(rt.done)}</b></td><td class="num"><b>${volInt(rt.sched)}</b></td><td class="num"><b>${volInt(rt.open)}</b></td><td class="num"><b>${volInt(rt.lost)}</b></td><td></td></tr></tbody></table></div>` : `<p class="empty" style="margin:0">The Meditech worklist shows no referrals sent to ${chosen.length === 1 ? 'this surgeon' : 'these surgeons'} since ${fmtDate(meta.visitFrom)}.</p>`;
+  const defs = [['sur', 'By Surgeon', 'i-people', 'Cases done, and how many followed a clinic visit'], ['clin', 'By Clinic', 'i-home', 'Which clinics those patients had been seen at'], ['prov', 'By Clinic Provider', 'i-person', 'Which clinic providers they had seen'], ['proc', 'Procedures', 'i-list', 'What was done on the cases that followed a visit'], ['ref', 'Referrals Sent', 'i-route', 'Referrals to these surgeons recorded in Meditech']];
+  const card = (title, hint, body) => `<section class="card"><div class="card-head"><h2>${title}</h2><span class="hint">${hint}</span></div>${body}</section>`, hint = `${win} days · ${esc(srcDef[1].toLowerCase())}`;
+  return head + filter + story + `<div class="kpis" style="margin-bottom:6px">${kpis.map((k) => `<div class="kpi"><div class="label">${k.l}</div><div class="value" style="font-size:24px">${k.v}</div><span class="small">${k.c || ''}</span></div>`).join('')}</div>
+    ${hasSur ? '' : `<div class="notice" style="margin:14px 0 0">${ico('i-alert')}<div><b>This trace was run before surgeon totals were kept.</b> The counts below are added up clinic by clinic, so a patient seen at two clinics is counted twice, and "cases done" and the visit filters are not available. ${isAdmin() ? 'Run <a href="#/reports/billing" data-act="bl-view" data-v="path">Trace patients to procedures</a> again to fix both.' : 'The administrator can run the trace again to fix both.'}</div></div>`}
+    ${secTabsHTML('ds', defs)}
+    ${secPane('ds', defs, 'sur', card('By surgeon', hint, surTable))}
+    ${secPane('ds', defs, 'clin', card('Clinics these patients were seen at first', hint, clinTable))}
+    ${secPane('ds', defs, 'prov', card('Clinic providers these patients had seen', hint, provTable))}
+    ${secPane('ds', defs, 'proc', card('What was done', hint, procTable))}
+    ${secPane('ds', defs, 'ref', card('Referrals sent to them', 'from the Meditech referral worklist', refTable))}
+    <p class="help" style="margin:14px 0 0"><b>Followed a clinic visit</b> means the same patient had a billed visit with a clinic provider in the ${win} days before the procedure. It shows where a surgeon's patients had been, not proof of who referred them; the Referrals Sent section is the recorded referrals. ${pwCaveat(meta, win)} This report covers ${pwCoverage(meta)}.${hasSur ? ' A surgeon\'s own clinic is any clinic where they billed visits themselves in the files traced.' : ''}</p>`;
+}
+/* the picker: every surgeon with a tick box, grouped by specialty, with a search box */
+function openSurgeonPicker() {
+  const all = dsSurgeons(), on = new Set((ui.ds.sel && dsChosen().length !== all.length ? dsChosen() : all).map((s) => s.att)), bySpec = {}; all.forEach((s) => { (bySpec[s.spec] = bySpec[s.spec] || []).push(s); });
+  const groups = Object.entries(bySpec).sort((a, b) => (a[0] === 'Not specified') - (b[0] === 'Not specified') || a[0].localeCompare(b[0]));
+  openModal({ title: 'Choose surgeons', wide: true, submitLabel: 'Show these', body: `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 12px"><div class="search" style="flex:1 1 260px"><svg class="i"><use href="#i-search"/></svg><input type="search" id="ds-q" data-input="ds-q" placeholder="Type a name or specialty" aria-label="Find a surgeon"></div><button class="btn sm" type="button" data-act="ds-tick" data-v="1">Tick all</button><button class="btn sm" type="button" data-act="ds-tick" data-v="0">Clear all</button></div>
+      <div id="ds-list" style="max-height:52vh;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 12px">${groups.map(([spec, list]) => `<div class="ds-grp" data-spec="${esc(spec.toLowerCase())}"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:10px 0 4px"><b>${esc(spec)} <span class="muted" style="font-weight:400">(${list.length})</span></b><span><button class="btn sm link" type="button" data-act="ds-tick-grp" data-v="1">all</button> · <button class="btn sm link" type="button" data-act="ds-tick-grp" data-v="0">none</button></span></div>
+        ${list.map((s) => `<label class="check ds-item" data-n="${esc((s.name + ' ' + s.spec + ' ' + s.practice).toLowerCase())}" style="display:flex;justify-content:space-between;gap:12px;padding:4px 0"><span><input type="checkbox" value="${esc(s.att)}" ${on.has(s.att) ? 'checked' : ''}> ${esc(s.name)}${s.practice ? ` <span class="muted small">· ${esc(s.practice)}</span>` : ''}</span><span class="muted small nowrap">${s.n ? volInt(s.n) + ' cases' : ''}</span></label>`).join('')}</div>`).join('')}</div>
+      <p class="help" style="margin:10px 0 0">Specialty and practice come from the physician record when the surgeon is matched to one, otherwise from the surgical volume data.</p>`,
+    onSubmit: () => { const picked = [...document.querySelectorAll('#ds-list input:checked')].map((i) => i.value); if (!picked.length) { toast('Tick at least one surgeon.', 'err'); return false; } ui.ds.sel = picked.length === all.length ? null : picked; ui.ds.label = ''; rerender(); return true; } });
+}
+async function exportDownstreamExcel() {
+  if (!pwMeta() || !(await xlReady())) return;
+  const D = dsCompute(), { T, win, chosen, all, hasSur, meta } = D, srcDef = DS_SRC.find((x) => x[0] === D.src), refs = dsReferrals(chosen, meta.visitFrom || ''), rt = refFindTally(refs), wb = XLSX.utils.book_new(), add = (name, rows, widths, filterAt) => XLSX.utils.book_append_sheet(wb, xlSheet(rows, widths, filterAt), name);
+  const gH = PW_GROUPS.flatMap(([, l]) => [`${l}, cases`, `${l}, facility charges`]), gC = (g) => PW_GROUPS.flatMap(([k]) => [XL.n(g[k].n), XL.m(g[k].ch)]), name = (att) => { const s = all.find((x) => x.att === att); return s ? s.name : pwAttName(att); }, top = (o) => { const e = Object.entries(o).sort((a, b) => b[1] - a[1])[0]; return e ? name(e[0]) : ''; };
+  add('Summary', [['Downstream impact'], [dsSelectionText()], [`Procedure within ${win} days of a visit at: ${srcDef[1]} (${srcDef[2]})`], [`Trace covers ${String(pwCoverage(meta)).replace(/<[^>]+>/g, '')}`], [`Exported ${fmtDate(todayISO())} from DocDock`], [],
+    ['Measure', 'Value'], ...(hasSur ? [['Cases done', XL.n(T.tot.n)], ['Facility charges on all cases', XL.m(T.tot.ch)]] : []), ['Cases that followed a clinic visit', XL.n(T.fol.n)], ...(hasSur ? [['Share of their cases', XL.p(T.tot.n ? T.fol.n / T.tot.n : null)]] : []), ['Facility charges on those cases', XL.m(T.fol.ch)],
+    ...PW_GROUPS.flatMap(([k, l]) => [[`${l}, cases`, XL.n(T.g[k].n)], [`${l}, facility charges`, XL.m(T.g[k].ch)]]), ['Referrals sent to them in Meditech', XL.n(rt.n)], ['  done', XL.n(rt.done)], ['  scheduled', XL.n(rt.sched)], ['  not yet scheduled', XL.n(rt.open)], ['  dropped', XL.n(rt.lost)], [],
+    ['Days from the last visit to the procedure', 'Cases', 'Facility charges'], ...T.buckets.map((o, i) => [`${[0, 31, 61, 91][i]} to ${PW_BUCKETS[i]} days`, XL.n(o.n), XL.m(o.ch)])], [52, 22, 20]);
+  add('By surgeon', [['Surgeon or proceduralist', 'Specialty', 'Practice', ...(hasSur ? ['Cases done', 'Facility charges on all cases'] : []), 'Followed a clinic visit', ...(hasSur ? ['Share of their cases'] : []), ...gH, 'Facility charges on those cases', 'Most often seen first at'],
+    ...Object.values(D.by).filter((o) => o.tot.n || o.fol.n).sort((a, b) => b.fol.n - a.fol.n).map((o) => { const e = Object.entries(o.clinics).sort((a, b) => b[1] - a[1])[0], c = e ? D.clinics.find((x) => x.key === e[0]) : null; return [o.s.name, o.s.spec, o.s.practice, ...(hasSur ? [XL.n(o.tot.n), XL.m(o.tot.ch)] : []), XL.n(o.fol.n), ...(hasSur ? [XL.p(o.tot.n ? o.fol.n / o.tot.n : null)] : []), ...gC(o.g), XL.m(o.fol.ch), c ? dsClinicName(c) : '']; })], [34, 22, 26, 12, 18, 14, 14, 12, 18, 12, 18, 14, 20, 20, 30], 0);
+  add('By clinic', [['Clinic the patient was seen at first', 'Family medicine or urgent care', 'Cases', ...gH, 'Facility charges', 'Mostly went to'], ...D.clinics.map((c) => [dsClinicName(c), REF_PRIMARY_DEPTS.includes(c.dept) ? 'Yes' : 'No', XL.n(c.n), ...gC(c.g), XL.m(c.ch), top(c.atts)])], [36, 18, 10, 12, 18, 12, 18, 14, 20, 18, 30], 0);
+  add('By clinic provider', [['Clinic provider seen before the procedure', 'Clinic', 'Cases', ...gH, 'Facility charges', 'Mostly went to'], ...D.provs.map((p) => [p.provider, dsClinicName(p), XL.n(p.n), ...gC(p.g), XL.m(p.ch), top(p.atts)])], [36, 30, 10, 12, 18, 12, 18, 14, 20, 18, 30], 0);
+  /* every clinic and surgeon pair, long form */
+  const pair = [['Surgeon or proceduralist', 'Specialty', 'Clinic the patient was seen at first', 'Cases', 'Facility charges']], pc = {}; const nb = Math.max(1, PW_BUCKETS.indexOf(win) + 1), homeOf = {}; chosen.forEach((s) => { homeOf[s.att] = new Set(s.home); });
+  pwRecords().forEach((r) => { if (!r.all) return; Object.entries(r.x || {}).forEach(([xk, v]) => { const k = pwKey(xk); if (!D.by[k.att]) return; if (D.src === 'pc' ? !REF_PRIMARY_DEPTS.includes(r.dept) : D.src === 'out' ? homeOf[k.att].has(dsPlaceKey(r)) : false) return; let n = 0, ch = 0; for (let b = 0; b < nb; b++) { n += v[b * 2] || 0; ch += v[b * 2 + 1] || 0; } if (!n) return; const key = k.att + '\u0001' + dsPlaceKey(r), o = pc[key] = pc[key] || { att: k.att, c: r, n: 0, ch: 0 }; o.n += n; o.ch += ch; }); });
+  Object.values(pc).sort((a, b) => b.n - a.n).forEach((o) => { const s = all.find((x) => x.att === o.att); pair.push([name(o.att), s ? s.spec : '', dsClinicName(o.c), XL.n(o.n), XL.m(o.ch)]); });
+  add('Surgeon and clinic', pair, [34, 22, 36, 10, 18], 0);
+  add('Procedures', [['Procedure', 'Code', 'Type', ...(hasSur ? ['Cases done'] : []), 'Followed a clinic visit', 'Facility charges', 'Per case', 'Mostly done by'], ...Object.values(T.procs).filter((q) => q.fol.n).sort((a, b) => b.fol.n - a.fol.n).map((q) => [q.code ? pwProcName(q.code) || 'No description in the report' : 'Not named in the report', q.code, PW_TYPES[q.T] || q.T, ...(hasSur ? [XL.n(q.tot.n)] : []), XL.n(q.fol.n), XL.m(q.fol.ch), XL.m(q.fol.n ? q.fol.ch / q.fol.n : null), top(q.atts)])], [46, 9, 24, 12, 20, 18, 14, 30], 0);
+  add('By month', [['Month of procedure', ...(hasSur ? ['Cases done'] : []), 'Followed a clinic visit', ...(hasSur ? ['Share'] : []), 'Facility charges on those cases'], ...Object.keys(T.months).sort().map((m) => { const o = T.months[m]; return [fmtMonth(m), ...(hasSur ? [XL.n(o.tot.n)] : []), XL.n(o.fol.n), ...(hasSur ? [XL.p(o.tot.n ? o.fol.n / o.tot.n : null)] : []), XL.m(o.fol.ch)]; })], [18, 12, 20, 10, 26]);
+  add('Referrals sent', [['Sent to', 'Sent from (clinic or provider)', 'Order', 'Sent', 'Where it stands'], ...refs.sort((a, b) => (a.l.sentDate < b.l.sentDate ? 1 : -1)).map((x) => [x.s.name, x.dept ? (FIN_DEPT_LABELS[x.dept] || x.from) : x.from, x.order, fmtDate(x.l.sentDate), { done: 'Done', sched: 'Scheduled', open: 'Not yet scheduled', lost: 'Dropped' }[x.stage]])], [34, 36, 40, 14, 18], 0);
+  add('About', [['How to read this'], ['Followed a clinic visit: the same patient had a billed visit with a clinic provider in the days before the procedure. It shows where a surgeon\'s patients had been, not proof of who referred them.'], [String(pwCaveat(meta, win)).replace(/<[^>]+>/g, '')],
+    ['By surgeon counts each case once. By clinic counts each case once per clinic, and By clinic provider once per provider, so those two add up to more than the total.'], ['Referrals sent comes from the Meditech referral worklist and lists recorded referrals to the chosen surgeons. No patient is identified.'], hasSur ? ['A surgeon\'s own clinic is any clinic where they billed visits themselves in the files traced.'] : ['This trace was run before surgeon totals were kept; run the trace again for each-case-once totals.'], [XL_PRIVACY_NOTE]], [160]);
+  XLSX.writeFile(wb, `downstream-impact-${chgSlug(dsSelectionText())}-${todayISO()}.xlsx`);
 }
 function analyticsSwitcher(which) { return finSwitcher(which); }
 /* Reports home: the referral tracking report, with the switch to the other two reports. */
@@ -6888,6 +7058,14 @@ const actions = {
   'cpt-xlsx-dept': (el) => { const d = finDept(el.dataset.dept); ui.cptx = { recs: chgRecords().filter((r) => r.dept === el.dataset.dept && !chgIsFac(r)), fac: false, who: 'All providers', where: d ? d.label : '' }; exportCodesExcel(); },
   'fin-xlsx': () => exportClinicExcel(),
   'fin-provs': (el) => openClinicProvidersModal(el.dataset.dept),
+  'ds-pick': () => openSurgeonPicker(),
+  'ds-all': () => { ui.ds.sel = null; ui.ds.label = ''; rerender(); },
+  'ds-drop': (el) => { const left = dsChosen().map((s) => s.att).filter((a) => a !== el.dataset.att); ui.ds.sel = left.length ? left : null; ui.ds.label = ''; rerender(); },
+  'ds-src': (el) => { ui.ds.src = el.dataset.v; const y = window.scrollY; rerender(); window.scrollTo(0, y); },
+  'ds-all-prov': () => { ui.ds.allProv = true; const y = window.scrollY; rerender(); window.scrollTo(0, y); },
+  'ds-tick': (el) => { document.querySelectorAll('#ds-list .ds-item').forEach((l) => { if (l.style.display !== 'none') l.querySelector('input').checked = el.dataset.v === '1'; }); },
+  'ds-tick-grp': (el) => { el.closest('.ds-grp').querySelectorAll('.ds-item').forEach((l) => { if (l.style.display !== 'none') l.querySelector('input').checked = el.dataset.v === '1'; }); },
+  'ds-xlsx': () => exportDownstreamExcel(),
   'data-status': (el, e) => { if (e) e.preventDefault(); ui.sec.set = 'data'; if (location.hash === '#/settings') rerender(); else location.hash = '#/settings'; },
   'alert-settings': (el, e) => { if (e) e.preventDefault(); ui.sec.set = 'alerts'; if (location.hash === '#/settings') rerender(); else location.hash = '#/settings'; },
   'alert-seen': (el) => { const seen = db.settings.alertSeen = db.settings.alertSeen || {}, A = alertsAll(), live = new Set([...A.img.rows, ...A.surg.rows].map((r) => r.key)); Object.keys(seen).forEach((k) => { if (!live.has(k)) delete seen[k]; }); seen[el.dataset.k] = { by: session.name, at: todayISO() }; saveDB(); rerender(); },
@@ -7098,6 +7276,7 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('input', (e) => {
   const k = e.target.dataset.input;
   if (k === 'phys-q') { ui.phys.q = e.target.value; updatePhysTable(); }
+  if (k === 'ds-q') { const q = e.target.value.trim().toLowerCase(); document.querySelectorAll('#ds-list .ds-item').forEach((l) => { l.style.display = !q || l.dataset.n.includes(q) ? 'flex' : 'none'; }); document.querySelectorAll('#ds-list .ds-grp').forEach((g) => { g.style.display = [...g.querySelectorAll('.ds-item')].some((l) => l.style.display !== 'none') ? '' : 'none'; }); }
   if (k === 'act-q') { ui.act.q = e.target.value; updateActivityTable(); }
   if (k === 'clin-q') { ui.clin.q = e.target.value; ui.clin.limit = 100; const y = window.scrollY; $('#view').innerHTML = viewClinics(); window.scrollTo(0, y); const s = $('#clinic-search'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
   if (k === 'fin-what') { const code = decodeURIComponent(location.hash.split('/')[3] || ''); if (!ui.fin.what || ui.fin.what.code !== code) ui.fin.what = { code }; const v = e.target.value === '' ? null : num(e.target.value); if (v === null) delete ui.fin.what[e.target.dataset.k]; else ui.fin.what[e.target.dataset.k] = v; clearTimeout(ui.fin._t); ui.fin._t = setTimeout(() => { const el = $('#fin-whatif'); const active = document.activeElement; const k = active && active.dataset ? active.dataset.k : ''; updateFinWhatIf(); if (k && el) { const again = el.querySelector(`[data-input="fin-what"][data-k="${k}"]`); if (again) { again.focus(); } } }, 350); }
@@ -7164,6 +7343,7 @@ document.addEventListener('change', (e) => {
     case 'fin-bench': { db.settings.finBench = db.settings.finBench || {}; db.settings.finBench[t.dataset.code] = t.value; saveDB(); rerender(); break; }
     case 'fin-code': { (ui.fin.code || (ui.fin.code = {}))[t.dataset.k] = t.value; updateFinCoding(); break; }
     case 'bl-month': { ui.bl.month = t.value; ui.bl.showAll = false; rerender(); break; }
+    case 'ds-group': { const v = t.value; if (v === 'all' || !v) { ui.ds.sel = null; ui.ds.label = ''; } else { const G = dsGroups(), hit = (v[0] === 's' ? G.spec : G.practice).find(([k]) => k === v.slice(2)); if (hit) { ui.ds.sel = hit[1].slice(); ui.ds.label = hit[0]; } } rerender(); break; }
     case 'idle-minutes': { const v = Math.min(1440, Math.max(15, Math.round(num(t.value)) || 240)); db.settings.idleMinutes = v; t.value = v; saveDB(); toast('Saved'); rerender(); break; }
     case 'alert-cfg': { const a = db.settings.alerts = Object.assign({}, alertCfg(), db.settings.alerts || {}), k = t.dataset.k, v = Math.round(num(t.value)); a[k] = v >= 1 && v <= +t.max ? v : ALERT_DEFAULTS[k]; t.value = a[k]; saveDB(); toast('Saved'); updateNavCount(); break; }
     case 'risk-days': { const v = Math.max(1, Math.round(num(t.value)) || 14); db.settings.riskDays = v; t.value = v; saveDB(); toast('Saved'); updateNavCount(); break; }
