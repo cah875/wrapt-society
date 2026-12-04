@@ -1471,7 +1471,7 @@ function viewHome() {
 
   const pulse = homePulse();
   return head + `
-    ${pulse.length ? `<h2 class="home-h">The hospital at a glance</h2><div class="pulse">${pulse.map((t) => `<a class="pulse-card" href="${t.href}" style="--c:${t.c};--cs:${t.cs}"><span class="pulse-top"><span class="pulse-ico">${ico(t.ic)}</span><span class="pulse-label">${t.label}</span></span><span class="pulse-value">${t.value}</span><span class="pulse-sub ${t.cls || ''}">${t.sub}</span><span class="pulse-foot"><span>${t.note}</span><span class="pulse-go">Open ${ico('i-arrow-right', 'sm')}</span></span></a>`).join('')}</div>` : ''}
+    ${pulse.length ? `<h2 class="home-h" style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><span>The hospital at a glance</span><a href="#/settings" data-act="data-status" class="no-print" style="font-size:13px;letter-spacing:0;text-transform:none;font-weight:600">How current is this data?</a></h2><div class="pulse">${pulse.map((t) => `<a class="pulse-card" href="${t.href}" style="--c:${t.c};--cs:${t.cs}"><span class="pulse-top"><span class="pulse-ico">${ico(t.ic)}</span><span class="pulse-label">${t.label}</span></span><span class="pulse-value">${t.value}</span><span class="pulse-sub ${t.cls || ''}">${t.sub}</span><span class="pulse-foot"><span>${t.note}</span><span class="pulse-go">Open ${ico('i-arrow-right', 'sm')}</span></span></a>`).join('')}</div>` : ''}
     <h2 class="home-h">Needs attention</h2>
     <section class="card">
       <div class="card-head">
@@ -1629,6 +1629,50 @@ function alertSettingsHTML() {
         ${f('imgMin', 'Only for providers who averaged at least', 500, 'imaging exams a month')}
         ${f('surg', 'Flag surgical volume when it falls by', 95, '% or more')}
         ${f('surgMin', 'Only for surgeons who averaged at least', 500, 'cases a month')}`;
+}
+/* ---------- Reports on hand: every outside report DocDock is built from, and how current each one is ---------- */
+function dataStatus() {
+  const rows = [], ago = (iso) => { if (!iso) return ''; const d = daysBetween(iso.slice(0, 10), todayISO()); return d <= 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`; };
+  const add = (fn) => { try { rows.push(fn()); } catch (e) { console.error('data status', e); } };
+  add(() => {   // referral worklist
+    const R = db.referrals.filter((r) => r.source === 'meditech' || (r.legs || []).some((l) => l.meditech)); let run = '', status = '', made = '';
+    R.forEach((r) => { (r.legs || []).forEach((l) => { const m = l.meditech; if (!m) return; const t = mtDate(m.trackingDate); if (t > run) run = t; if ((m.statusDate || '') > status) status = m.statusDate; }); if ((r.createdAt || '') > made) made = r.createdAt; });
+    return { name: 'Referrals - All worklist', from: 'Meditech Expanse, ARM Tracking, printed to PDF', feeds: 'Referral tracking, referrals at risk, colonoscopy and GI referral finder', has: R.length > 0, latest: run || status, latestText: run ? `Worklist run ${fmtDate(run)}` : status ? `Latest status change ${fmtDate(status)}` : '', detail: R.length ? `${volInt(R.length)} referrals from Meditech${status ? ` · latest status change ${fmtDate(status)}` : ''}` : '', loaded: made };
+  });
+  add(() => {   // provider RVU report
+    const meta = chgMeta() || {}, all = chgMonthsAvailable(), own = Object.keys(meta.months || {}).sort(), months = own.length ? own : all, raw = chgRaw(), withMod = [...new Set(raw.filter((r) => r.m25c).map((r) => r.period))].filter((m) => months.includes(m));
+    return { name: 'Performing Provider RVU report', from: 'Meditech, .txt or .csv, one month per file', feeds: 'Provider billing, visit coding, modifier 25, Provider Impact, provider profit and loss, Excel exports', has: raw.length > 0, latest: meta.asOf || '', latestText: meta.asOf ? `Service dates through ${fmtDate(meta.asOf)}` : '', detail: months.length ? `${months.length} month${months.length === 1 ? '' : 's'} loaded: ${fmtMonth(months[0])}${months.length > 1 ? ' to ' + fmtMonth(months[months.length - 1]) : ''} · modifier 25 kept for ${withMod.length} of ${months.length}` : '', loaded: meta.importedAt, by: meta.importedBy };
+  });
+  add(() => {   // the trace reads the same RVU files
+    const m = pwMeta();
+    return { name: 'Clinic to procedure trace', from: 'The same Performing Provider RVU files, read together', feeds: 'Surgeries and procedures patients had after a visit, Clinic to procedure view', has: !!m, latest: m ? m.procTo : '', latestText: m && m.procTo ? `Procedures through ${fmtDate(m.procTo)}` : '', detail: m ? `Procedures ${fmtDate(m.procFrom)} to ${fmtDate(m.procTo)} · ${(m.files || []).length} file${(m.files || []).length === 1 ? '' : 's'} · ${volInt(m.procs || 0)} cases` : '', loaded: m && m.importedAt, by: m && m.importedBy };
+  });
+  add(() => {   // imaging export
+    const m = imgMeta() || {}, n = imgRecords().length, ms = n ? imgMonths() : [];
+    return { name: 'Imaging export (order lines)', from: 'Meditech, .txt or .csv', feeds: 'Imaging referrals report, imaging alerts, imaging orders on clinic and physician pages', has: n > 0, latest: m.asOf || '', latestText: m.asOf ? `Service dates through ${fmtDate(m.asOf)}` : '', detail: ms.length ? `${fmtMonth(ms[0])} to ${fmtMonth(ms[ms.length - 1])} · ${volInt(n)} referring providers` : '', loaded: m.importedAt, by: m.importedBy };
+  });
+  add(() => {   // surgical case export
+    const m = volMeta() || {}, n = volRecords().length, a = n ? volAsOf() : null, ys = n ? volYears() : [];
+    return { name: 'Surgical case export (surgeon scorecard)', from: 'PowerBI, .xlsx or .csv, whole months', feeds: 'Surgical volume report, surgical alerts, surgeon scorecards', has: n > 0, latest: a ? a.date : '', latestText: a ? `Cases through ${fmtDate(a.date)}` : '', detail: n ? `${ys[0]}${ys.length > 1 ? ' to ' + ys[ys.length - 1] : ''} · ${volInt(n)} surgeons` : '', loaded: m.importedAt, by: m.importedBy };
+  });
+  add(() => {   // operating statements
+    const m = finMeta(), n = finRecords().length, end = m ? `${m.year}-${String(m.asOfMonth).padStart(2, '0')}-${String(new Date(m.year, m.asOfMonth, 0).getDate()).padStart(2, '0')}` : '';
+    return { name: 'NWSH Departmental Operating Statements', from: 'Finance, .xlsm workbook, after month close', feeds: 'Clinic financials, break-even, pay planner, provider profit and loss', has: n > 0 && !!m, latest: end, latestText: m ? `Closed through ${VOL_MONTHS[Math.max(0, m.asOfMonth - 1)]} ${m.year}` : '', detail: m ? `${volInt(n)} departments · ${m.py} as the prior year` : '', loaded: m && m.importedAt, by: m && m.importedBy };
+  });
+  rows.forEach((r) => { r.age = r.latest ? ago(r.latest) : ''; });
+  return rows;
+}
+function dataStatusHTML() {
+  const rows = dataStatus();
+  return `<section class="card" style="margin-bottom:18px">
+        <div class="card-head"><h2>Reports loaded and how current they are</h2><span class="hint">as of ${fmtDate(todayISO())}</span></div>
+        <div class="table-wrap"><table class="breakdown tight" data-nosort>
+          <thead><tr><th>Report</th><th>Comes from</th><th>Latest information</th><th>Last uploaded</th><th style="white-space:normal;min-width:220px">What it feeds</th></tr></thead>
+          <tbody>${rows.map((r) => `<tr><td><b>${esc(r.name)}</b>${r.detail ? `<div class="sub" style="white-space:normal">${esc(r.detail)}</div>` : ''}</td><td style="white-space:normal">${esc(r.from)}</td>
+            <td class="nowrap">${r.has ? `<b>${esc(r.latestText || 'loaded')}</b>${r.age ? `<div class="sub">${r.age}</div>` : ''}` : '<span class="badge b-a">Not loaded</span>'}</td>
+            <td class="nowrap">${r.has && r.loaded ? `${fmtTS(r.loaded)}${r.by ? `<div class="sub">${esc(r.by)}</div>` : ''}` : '<span class="muted">—</span>'}</td><td style="white-space:normal" class="small">${esc(r.feeds)}</td></tr>`).join('')}</tbody></table></div>
+        <p class="help" style="margin:10px 0 0">"Latest information" is the newest date inside the report, not the day it was uploaded. Physicians, clinics, contacts, tasks and goals are entered in DocDock itself and are always current.</p>
+      </section>`;
 }
 /* One sentence for the top of Home: what is waiting on the team today. */
 function homeLine() {
@@ -3387,7 +3431,7 @@ function legFormHTML(r, l) {
 /* ===================== View: Settings ===================== */
 function viewSettings() {
   const size = new Blob([localStorage.getItem(STORE_KEY) || '']).size;
-  const setDefs = [['people', 'Team & Logins', 'i-people', 'Who is on the team, who can sign in, and your own login'], ['lists', 'Lists', 'i-list', 'Specialties, departments and clinics, and tidying up names'], ['alerts', isAdmin() ? 'Alerts & Sign-out' : 'Alerts', 'i-alert', 'When a referral counts as at risk' + (isAdmin() ? ', and the sign-out timer' : '')], ['data', 'Backups & Data', 'i-download', 'Export a backup, restore one, or upload report files']];
+  const setDefs = [['people', 'Team & Logins', 'i-people', 'Who is on the team, who can sign in, and your own login'], ['lists', 'Lists', 'i-list', 'Specialties, departments and clinics, and tidying up names'], ['alerts', isAdmin() ? 'Alerts & Sign-out' : 'Alerts', 'i-alert', 'When a referral counts as at risk' + (isAdmin() ? ', and the sign-out timer' : '')], ['data', 'Backups & Data', 'i-download', 'Which reports are loaded and how current, backups and uploads']];
   return `
     <div class="page-head"><div><h1>Settings</h1><p class="lead">Team list, specialty list and backups.</p></div></div>
     ${secTabsHTML('set', setDefs)}
@@ -3427,7 +3471,7 @@ function viewSettings() {
         <p class="help" style="margin-top:10px">A referral is also flagged when an appointment date passes without being marked as seen.</p>
         ${alertSettingsHTML()}
       </section>`)}
-    ${secPane('set', setDefs, 'data', `<section class="card">
+    ${secPane('set', setDefs, 'data', `${dataStatusHTML()}<section class="card">
         <h2>Backups &amp; downloads</h2>
         ${MODE === 'server'
           ? `<div class="notice info" style="margin-bottom:14px">${ico('i-info')}<div><b>Shared database.</b> Everything is saved in <code>data/physician-relations.sqlite</code> on the web server, and every team member sees the same records. Export a backup now and then and keep it somewhere safe.</div></div>`
@@ -6844,6 +6888,7 @@ const actions = {
   'cpt-xlsx-dept': (el) => { const d = finDept(el.dataset.dept); ui.cptx = { recs: chgRecords().filter((r) => r.dept === el.dataset.dept && !chgIsFac(r)), fac: false, who: 'All providers', where: d ? d.label : '' }; exportCodesExcel(); },
   'fin-xlsx': () => exportClinicExcel(),
   'fin-provs': (el) => openClinicProvidersModal(el.dataset.dept),
+  'data-status': (el, e) => { if (e) e.preventDefault(); ui.sec.set = 'data'; if (location.hash === '#/settings') rerender(); else location.hash = '#/settings'; },
   'alert-settings': (el, e) => { if (e) e.preventDefault(); ui.sec.set = 'alerts'; if (location.hash === '#/settings') rerender(); else location.hash = '#/settings'; },
   'alert-seen': (el) => { const seen = db.settings.alertSeen = db.settings.alertSeen || {}, A = alertsAll(), live = new Set([...A.img.rows, ...A.surg.rows].map((r) => r.key)); Object.keys(seen).forEach((k) => { if (!live.has(k)) delete seen[k]; }); seen[el.dataset.k] = { by: session.name, at: todayISO() }; saveDB(); rerender(); },
   'alert-unseen': (el) => { if (db.settings.alertSeen) delete db.settings.alertSeen[el.dataset.k]; saveDB(); rerender(); },

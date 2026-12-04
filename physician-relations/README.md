@@ -231,3 +231,7 @@ A month still in progress is never used. Providers with very small volumes are l
 ## Tasks for anyone
 
 **Assign Task** in the top bar opens the task form from any page. A task no longer needs a physician or a clinic: the "About a physician or clinic" box is optional. "Assign to" lists everyone with a login as well as the team list, so a task can go to a user who is not on the contact list. This needs the updated `api.php`, which sends the names of people with logins along with the data.
+
+## Reports loaded and how current they are
+
+Settings, Backups & Data opens with a table of every outside report DocDock is built from: where it comes from, the newest date inside it, when it was last uploaded and by whom, and what it feeds. Home has a link to it, "How current is this data?". The six rows are the Referrals - All worklist, the Performing Provider RVU report, the clinic to procedure trace (the same RVU files), the imaging export, the surgical case export and finance's departmental operating statements.
