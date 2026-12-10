@@ -5359,9 +5359,9 @@ function chgParseJSON(text) {
 }
 async function importCharges(file) {
   if (!isAdmin()) { toast('Only the administrator can upload the RVU report.', 'err'); return; }
-  let parsed;
+  let parsed, rawText = '';
   importBusy++;
-  try { const name = (file.name || '').toLowerCase(); toast('Reading the report…'); parsed = name.endsWith('.json') ? chgParseJSON(await file.text()) : chgParseReport(await file.text(), file.name); }
+  try { const name = (file.name || '').toLowerCase(); toast('Reading the report…'); const text = await file.text(); if (name.endsWith('.json')) parsed = chgParseJSON(text); else { parsed = chgParseReport(text, file.name); rawText = text; } }
   catch (e) { toast('That file could not be read: ' + (e && e.message ? e.message : e), 'err'); return; }
   finally { importBusy--; }
   if (!parsed.records.length) { toast('No charge lines were found in that file.', 'err'); return; }
@@ -5383,7 +5383,7 @@ async function importCharges(file) {
     </ul>
     <p class="help" style="margin-top:12px">Tick the month the report was run for. A ticked month replaces what is stored for it, so re-running a month is safe. Unticked months are the report's spill-over: charges dated just before or after the month on visits that belong to it, such as an inpatient stay crossing month end. They are added to those months without touching anything already stored there, and re-uploading this file replaces only its own spill-over. Only totals by provider, location, month and CPT are stored. Patient names and account numbers never leave this browser.</p>`;
   ui.bl._pending = parsed;
-  openModal({ title: 'Upload provider RVU report — review before saving', body, submitLabel: 'Save', onSubmit: () => { const months = [...document.querySelectorAll('.chg-month:checked')].map((x) => x.value); if (!months.length) { toast('Tick the month this report was run for.', 'err'); return false; } applyChargesImport(parsed, months); ui.bl._pending = null; return true; } });
+  openModal({ title: 'Upload provider RVU report — review before saving', body, submitLabel: 'Save', onSubmit: () => { const months = [...document.querySelectorAll('.chg-month:checked')].map((x) => x.value); if (!months.length) { toast('Tick the month this report was run for.', 'err'); return false; } applyChargesImport(parsed, months); ui.bl._pending = null; if (rawText) pwAfterUpload(rawText, file.name); return true; } });
   chgPlanUpdate();
 }
 /* What saving would do with the months ticked now: main months replace, the rest are added as this file's spill-over. */
@@ -5513,7 +5513,7 @@ function chgFacTableHTML(recs, limit) {
 }
 function viewBilling() {
   const f = ui.bl, all = chgRecords(), meta = chgMeta();
-  const actions = `${all.length || (f.view === 'path' && pwMeta()) ? `<button class="btn" data-act="print">${ico('i-print')}Print</button>` : ''}${all.length ? `<button class="btn" data-act="export-chg">${ico('i-download')}Download data file</button>` : ''}${isAdmin() ? `<button class="btn" data-act="import-chg">${ico('i-upload')}Upload provider RVU report</button>` : ''}${isAdmin() && f.view === 'path' ? `<button class="btn primary" data-act="import-pw">${ico('i-upload')}Trace patients to procedures</button>` : ''}`;
+  const actions = `${all.length || (f.view === 'path' && pwMeta()) ? `<button class="btn" data-act="print">${ico('i-print')}Print</button>` : ''}${all.length ? `<button class="btn" data-act="export-chg">${ico('i-download')}Download data file</button>` : ''}${isAdmin() ? `<button class="btn" data-act="import-chg">${ico('i-upload')}Upload provider RVU report</button>` : ''}${isAdmin() ? `<button class="btn${f.view === 'path' ? ' primary' : ''}" data-act="import-pw">${ico('i-upload')}Trace patients to procedures</button>` : ''}`;
   const showToggle = `<label><span>Show</span><div class="toggle" style="flex-wrap:wrap"><button class="${f.view !== 'fac' && f.view !== 'path' ? 'on' : ''}" data-act="bl-view" data-v="prof">Provider billing</button><button class="${f.view === 'fac' ? 'on' : ''}" data-act="bl-view" data-v="fac">Hospital facility charges</button><button class="${f.view === 'path' ? 'on' : ''}" data-act="bl-view" data-v="path">Clinic to procedure</button></div></label>`;
   if (f.view === 'path') return viewBillingPath(actions, `<div class="card no-print" style="margin-bottom:14px"><div class="pair fbar" style="display:flex;gap:14px 22px;flex-wrap:wrap;align-items:flex-end">${showToggle}</div></div>`);
   if (!all.length) return finHead('Provider billing', 'CPT codes, work RVUs, charges and payments by performing provider and visit location.', 'billing', actions) + `<div class="card no-print" style="margin-bottom:14px"><div class="pair fbar" style="display:flex;gap:14px 22px;flex-wrap:wrap;align-items:flex-end">${showToggle}</div></div><div class="card empty"><p style="margin:0 0 8px;font-size:17px"><b>No provider billing has been loaded yet.</b></p>
@@ -5656,7 +5656,126 @@ function pwScan(text, fileName, st) {
   /* an account that shows up in two months' files (late charges) is taken once, from the file that has more of it */
   accts.forEach((a, k) => { const old = st.accts.get(k); if (!old || a.n >= old.n) st.accts.set(k, a); });
   const main = Object.entries(months).filter(([, n]) => n >= Math.max(500, lines * 0.1)).map(([m]) => m).sort();
-  st.files.push({ name: fileName, lines, skipped, from: minD, to: maxD, months: main });
+  const top = Object.entries(months).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+  st.files.push({ name: fileName, lines, skipped, from: minD, to: maxD, months: main, top: top ? top[0] : '' });
+}
+/* ---------- What the trace keeps on this computer ----------
+   The trace follows a patient from one month's file into another, and the website never holds patient names or account
+   numbers. So that the earlier files do not have to be picked again every month, the browser keeps what the trace needs
+   from each file it has read: visit dates, providers, places and hospital charges, filed under scrambled codes in place of
+   patient names and account numbers. It lives in this browser's own storage on this computer (IndexedDB), is never sent to
+   the website, and "Forget them" removes it. A browser that cannot keep it (a private window) works as before: pick
+   every file each time. */
+const PW_STORE = 'docdock-trace', PW_PART = 1;
+let pwKeptInfo = null, pwKeptLoading = false;   // { ok, months: [{ month, from, to, lines, at }] } once read
+function pwIdb() {
+  return new Promise((res, rej) => {
+    let rq; try { rq = indexedDB.open(PW_STORE, 1); } catch (e) { rej(e); return; }
+    rq.onupgradeneeded = () => { const d = rq.result; if (!d.objectStoreNames.contains('parts')) d.createObjectStore('parts', { keyPath: 'month' }); if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv'); };
+    rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error || new Error('storage is not available')); rq.onblocked = () => rej(new Error('storage is busy'));
+  });
+}
+async function pwIdbRun(store, mode, fn) {
+  const d = await pwIdb();
+  try { return await new Promise((res, rej) => { const tx = d.transaction(store, mode); let out; const rq = fn(tx.objectStore(store)); if (rq) rq.onsuccess = () => { out = rq.result; }; tx.oncomplete = () => res(out); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('storage is full or not available')); }); }
+  finally { d.close(); }
+}
+/* Turns a patient name or account number into a code that cannot be read back. The same text always gives the same code on
+   this computer, which is all the trace needs to follow a patient from file to file. */
+async function pwCoder() {
+  let salt = '', kept = true;
+  try { salt = await pwIdbRun('kv', 'readonly', (o) => o.get('salt')); if (!salt) { salt = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''); await pwIdbRun('kv', 'readwrite', (o) => o.put(salt, 'salt')); } }
+  catch (e) { console.warn('trace storage', e); kept = false; salt = String(Math.random()).slice(2) + String(Math.random()).slice(2); }
+  const memo = new Map();
+  const mix = (str, seed) => { let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed; for (let i = 0; i < str.length; i++) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); } h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909); return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36); };
+  const code = (t) => { let c = memo.get(t); if (!c) memo.set(t, c = mix(salt + '\u0001' + t, 7) + mix(t + '\u0001' + salt, 1013)); return c; };
+  return { kept, code };
+}
+function pwFresh() { return { visits: new Map(), accts: new Map(), pro: new Map(), provPk: new Map(), codes: {}, files: [], depts: new Set(), visitFrom: '', visitTo: '' }; }
+/* One file's reading, with every patient name and account number replaced by its code, as plain lists that can be kept. */
+function pwPack(one, code) {
+  const f = one.files[0];
+  return { month: f.top, v: PW_PART, at: nowISO(), file: { name: f.name, lines: f.lines, skipped: f.skipped, from: f.from, to: f.to, months: f.months }, visitFrom: one.visitFrom, visitTo: one.visitTo, codes: one.codes, depts: [...one.depts],
+    provPk: [...one.provPk].map(([perf, m]) => [perf, [...m]]), pro: [...one.pro].map(([k, v]) => [code(k), v.code, v.w]),
+    visits: [...one.visits].map(([name, v]) => [code(name), [...v].map(([k, days]) => [k, [...days].map(([d, visit]) => [d, visit ? 1 : 0])])]),
+    accts: [...one.accts].map(([k, a]) => [code(k), { ...a, name: code(a.name) }]) };
+}
+/* Adds one kept file to the running state, the same way reading the files one after another used to. */
+function pwMerge(st, p, isNew) {
+  p.visits.forEach(([name, list]) => { let v = st.visits.get(name); if (!v) st.visits.set(name, v = new Map()); list.forEach(([k, days]) => { let s = v.get(k); if (!s) v.set(k, s = new Map()); days.forEach(([d, visit]) => s.set(d, s.get(d) || !!visit)); }); });
+  /* an account that shows up in two months' files (late charges) is taken once, from the file that has more of it */
+  p.accts.forEach(([k, a]) => { const old = st.accts.get(k); if (!old || a.n >= old.n) st.accts.set(k, a); });
+  p.pro.forEach(([k, c, w]) => { const cur = st.pro.get(k); if (!cur || w > cur.w) st.pro.set(k, { code: c, w }); });
+  p.provPk.forEach(([perf, list]) => { let pm = st.provPk.get(perf); if (!pm) st.provPk.set(perf, pm = new Map()); list.forEach(([pk, n]) => pm.set(pk, (pm.get(pk) || 0) + n)); });
+  Object.entries(p.codes || {}).forEach(([c, d]) => { if (!st.codes[c]) st.codes[c] = d; });
+  (p.depts || []).forEach((d) => st.depts.add(d));
+  if (p.visitFrom && (!st.visitFrom || p.visitFrom < st.visitFrom)) st.visitFrom = p.visitFrom; if (p.visitTo && p.visitTo > st.visitTo) st.visitTo = p.visitTo;
+  st.files.push({ ...p.file, month: p.month, isNew: !!isNew });
+}
+const pwPartMonths = (p) => [...new Set([p.month, ...((p.file && p.file.months) || [])])].filter(Boolean);
+async function pwKeep(parts) { for (const p of parts) await pwIdbRun('parts', 'readwrite', (o) => o.put(p)); }
+async function pwKeptAll() { const all = await pwIdbRun('parts', 'readonly', (o) => o.getAll()); return (all || []).filter((p) => p && p.v === PW_PART && p.month).sort((a, b) => a.month.localeCompare(b.month)); }
+/* Reads which months are kept, for the note on the page. Draws the page again when the answer arrives. */
+async function pwKeptRefresh() {
+  if (pwKeptLoading) return; pwKeptLoading = true;
+  try { const all = await pwKeptAll(); pwKeptInfo = { ok: true, months: all.map((p) => ({ month: p.month, covers: pwPartMonths(p), from: p.file.from, to: p.file.to, lines: p.file.lines, at: p.at })) }; }
+  catch (e) { console.warn('trace storage', e); pwKeptInfo = { ok: false, months: [] }; }
+  finally { pwKeptLoading = false; }
+  if (location.hash === '#/reports/billing' && ui.bl.view === 'path') rerender();
+}
+/* Months the saved trace was built from that this computer has not kept. */
+function pwMissingHere() { const meta = pwMeta(); if (!meta || !pwKeptInfo || !pwKeptInfo.ok) return []; const have = new Set(pwKeptInfo.months.flatMap((m) => m.covers)); return (meta.months || []).filter((m) => !have.has(m)); }
+function pwMonthSpan(ms) { const a = [...ms].sort(); return !a.length ? '' : a.length === 1 ? fmtMonth(a[0]) : a.length === 2 ? `${fmtMonth(a[0])} and ${fmtMonth(a[1])}` : `${fmtMonth(a[0])} to ${fmtMonth(a[a.length - 1])}`; }
+function pwKeptNoteHTML() {
+  if (!isAdmin()) return '';
+  if (!pwKeptInfo) { pwKeptRefresh(); return ''; }
+  if (!pwKeptInfo.ok) return `<div class="notice no-print" style="margin-bottom:14px">${ico('i-alert')}<div><b>This browser cannot keep earlier months for the trace</b> (a private window, or storage is switched off). Pick every monthly RVU file each time you run it.</div></div>`;
+  const ms = pwKeptInfo.months, missing = pwMissingHere(), meta = pwMeta();
+  if (!ms.length) return meta ? `<div class="notice info no-print" style="margin-bottom:14px">${ico('i-info')}<div><b>One catch-up and then it looks after itself.</b> This computer has not kept any months yet. Click <b>Trace patients to procedures</b> once and pick every monthly RVU file. After that, uploading each new month's RVU report brings the trace up to date on its own.</div></div>` : '';
+  const kept = `<b>${ms.length}</b> month${ms.length === 1 ? '' : 's'} kept on this computer for the trace: ${esc(pwMonthSpan(ms.map((m) => m.month)))}.`;
+  if (missing.length) return `<div class="notice no-print" style="margin-bottom:14px">${ico('i-alert')}<div><b>${missing.length === 1 ? 'One month is' : missing.length + ' months are'} not kept on this computer: ${esc(missing.map(fmtMonth).join(', '))}.</b> ${kept} Click <b>Trace patients to procedures</b> and pick only the missing ${missing.length === 1 ? 'file' : 'files'}; the months already kept are added by themselves. <a href="#" data-act="pw-forget">Forget the kept months</a></div></div>`;
+  return `<p class="help no-print" style="margin:-4px 0 14px">${kept} When you upload the next month's RVU report, the trace is brought up to date by itself. Nothing here is sent to the website. <a href="#" data-act="pw-rerun">Run the trace again from these</a> · <a href="#" data-act="pw-forget">Forget the kept months</a></p>`;
+}
+function pwForget() {
+  openModal({ title: 'Forget the months kept on this computer?', narrow: true, danger: true, submitLabel: 'Forget them', body: '<p>This removes what this browser has kept from the monthly RVU files for the trace. The saved trace and every report stay as they are. To add a month to the trace afterwards you will need to pick every monthly RVU file once more.</p>',
+    onSubmit: () => { pwIdbRun('parts', 'readwrite', (o) => o.clear()).catch((e) => console.warn('trace storage', e)).then(() => { pwKeptInfo = null; toast('Kept months removed from this computer'); pwKeptRefresh(); }); return true; } });
+}
+/* Runs the trace again from the months kept on this computer, with no file to pick: for after a provider is taken off a clinic. */
+async function pwRerun() {
+  if (!isAdmin()) return;
+  let parts = []; try { parts = await pwKeptAll(); } catch (e) { console.warn('trace storage', e); }
+  if (!parts.length) { toast('No months are kept on this computer yet. Click Trace patients to procedures and pick the monthly RVU files.', 'err'); return; }
+  const missing = pwMeta() ? (pwMeta().months || []).filter((m) => !parts.some((p) => pwPartMonths(p).includes(m))) : [];
+  if (missing.length) { toast(`Not run: this computer has not kept ${pwMonthSpan(missing)}. Pick ${missing.length === 1 ? 'that file' : 'those files'} with Trace patients to procedures first.`, 'err'); return; }
+  toast('Running the trace…'); await new Promise((r) => setTimeout(r, 30));
+  const b = pwBuild(parts); if (!b.stats.procs) { toast('No surgery, endoscopy or procedure accounts were found in the kept months.', 'err'); return; }
+  applyPathways(b.meta, b.records);
+}
+/* Links everything in the given kept files and puts together what would be saved. */
+function pwBuild(parts) {
+  const st = pwFresh(); parts.forEach((p) => pwMerge(st, p, p.isNew));
+  const { records, stats } = pwLink(st), months = [...new Set(st.files.flatMap((f) => f.months))].sort();
+  const meta = { id: 'pwmeta', kind: 'pathmeta', v: PW_FORMAT, named: stats.named, codes: Object.fromEntries(Object.keys(stats.used).filter((c) => st.codes[c]).map((c) => [c, st.codes[c]])), depts: [...st.depts].filter(Boolean).sort(), files: st.files.map((f) => ({ from: f.from, to: f.to, lines: f.lines })), months, visitFrom: st.visitFrom, visitTo: st.visitTo, procFrom: stats.procFrom, procTo: stats.procTo, procs: stats.procs, byType: stats.byType, traced: stats.traced, home: stats.home || {}, importedAt: nowISO(), importedBy: session.name };
+  return { st, records, stats, months, meta };
+}
+/* After a month's RVU report is saved to Provider billing: keep that month here too and, when every month the trace was
+   built from is on this computer, bring the trace up to date without being asked. */
+async function pwAfterUpload(text, fileName) {
+  if (!isAdmin() || !text) return;
+  try {
+    const coder = await pwCoder(); if (!coder.kept) return;
+    const one = pwFresh(); pwScan(text, fileName, one); if (!one.files[0] || !one.files[0].top) return;
+    await pwKeep([pwPack(one, coder.code)]);
+    const parts = await pwKeptAll(), have = new Set(parts.flatMap(pwPartMonths)), meta = pwMeta();
+    pwKeptInfo = null; await pwKeptRefresh();
+    const missing = meta ? (meta.months || []).filter((m) => !have.has(m)) : [];
+    if (missing.length) { toast(`The patient trace was not changed: this computer has not kept ${missing.length === 1 ? fmtMonth(missing[0]) : pwMonthSpan(missing)}. Open Clinic to procedure and pick ${missing.length === 1 ? 'that file' : 'those files'} once.`); return; }
+    if (parts.length < 2) return;   // one month on its own finds almost nothing
+    const b = pwBuild(parts); if (!b.stats.procs) return;
+    db.charges = [...(db.charges || []).filter((r) => !pwIsTrace(r) && r.id !== 'pwmeta'), b.meta, ...b.records];
+    saveDB(); toast(`Patient trace brought up to date: ${pwMonthSpan(b.months)}, ${volInt(b.meta.procs)} procedure cases`);
+    if (/^#\/reports\/(billing|clinics|downstream)/.test(location.hash)) rerender();
+  } catch (e) { console.warn('trace after upload', e); }
 }
 /* Follows every procedure back to the clinic visits before it and adds it up by provider, place, proceduralist, type and month. */
 function pwLink(st) {
@@ -5704,27 +5823,38 @@ function pwLink(st) {
 async function importPathways(files) {
   if (!isAdmin()) { toast('Only the administrator can run the trace.', 'err'); return; }
   const list = [...files]; if (!list.length) return;
-  const st = { visits: new Map(), accts: new Map(), pro: new Map(), provPk: new Map(), codes: {}, files: [], depts: new Set(), visitFrom: '', visitTo: '' };
+  let parts, storeOk = false, done = 0; const picked = new Map();
   importBusy++;
-  try { for (let i = 0; i < list.length; i++) { toast(`Reading file ${i + 1} of ${list.length}…`); await new Promise((r) => setTimeout(r, 30)); pwScan(await list[i].text(), list[i].name, st); } }
-  catch (e) { toast(`${list[st.files.length] ? list[st.files.length].name + ': ' : ''}that file could not be read: ` + (e && e.message ? e.message : e), 'err'); return; }
+  try {
+    const coder = await pwCoder(); storeOk = coder.kept;
+    for (let i = 0; i < list.length; i++) {
+      toast(`Reading file ${i + 1} of ${list.length}…`); await new Promise((r) => setTimeout(r, 30));
+      const one = pwFresh(); pwScan(await list[i].text(), list[i].name, one); done++;
+      const part = pwPack(one, coder.code); if (!part.month) continue; part.isNew = true;
+      const dup = picked.get(part.month); if (!dup || part.file.lines >= dup.file.lines) picked.set(part.month, part);   // two files for one month: the fuller one
+    }
+    parts = [...picked.values()];
+    if (storeOk) { try { await pwKeep(parts.map(({ isNew, ...p }) => p)); const all = await pwKeptAll(); parts = all.map((p) => (picked.has(p.month) ? { ...p, isNew: true } : p)); } catch (e) { console.warn('trace storage', e); storeOk = false; } }
+    parts.sort((a, b) => a.month.localeCompare(b.month));
+  }
+  catch (e) { toast(`${list[done] ? list[done].name + ': ' : ''}that file could not be read: ` + (e && e.message ? e.message : e), 'err'); return; }
   finally { importBusy--; }
-  const { records, stats } = pwLink(st);
+  pwKeptInfo = null; pwKeptRefresh();
+  const { st, records, stats, months, meta } = pwBuild(parts);
   if (!stats.procs) { toast('No surgery, endoscopy or procedure accounts were found in those files.', 'err'); return; }
-  const months = [...new Set(st.files.flatMap((f) => f.months))].sort(), unique = records.filter((r) => r.all);
+  const unique = records.filter((r) => r.all), earlier = st.files.filter((f) => !f.isNew);
   const top = Object.values(unique.reduce((o, r) => { const s = pwSum([r], 90), a = o[r.dept || r.loc] = o[r.dept || r.loc] || { l: r.loc, n: 0, ch: 0 }; a.n += s.n; a.ch += s.ch; return o; }, {})).filter((a) => a.n).sort((a, b) => b.n - a.n).slice(0, 8);
-  const meta = { id: 'pwmeta', kind: 'pathmeta', v: PW_FORMAT, named: stats.named, codes: Object.fromEntries(Object.keys(stats.used).filter((c) => st.codes[c]).map((c) => [c, st.codes[c]])), depts: [...st.depts].filter(Boolean).sort(), files: st.files.map((f) => ({ from: f.from, to: f.to, lines: f.lines })), months, visitFrom: st.visitFrom, visitTo: st.visitTo, procFrom: stats.procFrom, procTo: stats.procTo, procs: stats.procs, byType: stats.byType, traced: stats.traced, home: stats.home || {}, importedAt: nowISO(), importedBy: session.name };
   const body = `
-    <p><b>${list.length}</b> report file${list.length === 1 ? '' : 's'} read, covering ${months.length ? `${esc(fmtMonth(months[0]))}${months.length > 1 ? ' to ' + esc(fmtMonth(months[months.length - 1])) : ''}` : 'no full month'}. <b>${volInt(stats.procs)}</b> surgery, endoscopy and procedure ${stats.procs === 1 ? 'case was' : 'cases were'} found, with <b>${finShort(stats.ch)}</b> of hospital facility charges.</p>
-    ${list.length === 1 ? `<div class="notice info" style="margin:10px 0">${ico('i-info')}<div><b>One month on its own finds very little.</b> Most procedures happen weeks after the clinic visit, so the visit is usually in an earlier month's file. Cancel, then pick every monthly RVU report together (hold Ctrl or Shift, or Command on a Mac, while you click them).</div></div>` : ''}
+    <p><b>${picked.size}</b> report file${picked.size === 1 ? '' : 's'} read just now${earlier.length ? `, added to <b>${earlier.length}</b> month${earlier.length === 1 ? '' : 's'} already kept on this computer` : ''}, covering ${months.length ? `${esc(fmtMonth(months[0]))}${months.length > 1 ? ' to ' + esc(fmtMonth(months[months.length - 1])) : ''}` : 'no full month'}. <b>${volInt(stats.procs)}</b> surgery, endoscopy and procedure ${stats.procs === 1 ? 'case was' : 'cases were'} found, with <b>${finShort(stats.ch)}</b> of hospital facility charges.</p>
+    ${st.files.length === 1 ? `<div class="notice info" style="margin:10px 0">${ico('i-info')}<div><b>One month on its own finds very little.</b> Most procedures happen weeks after the clinic visit, so the visit is usually in an earlier month's file. Cancel, then pick every monthly RVU report together (hold Ctrl or Shift, or Command on a Mac, while you click them).</div></div>` : ''}
     <ul class="list small" style="margin:10px 0">
       <li style="display:block"><div style="margin-bottom:6px">Cases by type</div>${Object.entries(PW_TYPES).filter(([k]) => stats.byType[k]).map(([k, l]) => `<span class="tag" style="margin:0 6px 6px 0">${esc(l)} ${volInt(stats.byType[k])}</span>`).join('')}</li>
       <li><span>Cases where the report names the procedure done</span><b>${volInt(stats.named)} <span class="muted" style="font-weight:400">(${finPctText(finPct(stats.named, stats.procs))})</span></b></li>
       ${PW_BUCKETS.map((d, i) => `<li><span>Cases with a clinic visit to another provider in the ${d} days before</span><b>${volInt(stats.traced[i])} <span class="muted" style="font-weight:400">(${finPctText(finPct(stats.traced[i], stats.procs))})</span></b></li>`).join('')}
       ${top.length ? `<li style="display:block"><div style="margin-bottom:6px">Clinics whose patients went on to the most cases within 90 days</div>${top.map((a) => `<div style="display:flex;justify-content:space-between;gap:12px"><span>${esc(a.l)}</span><span><b>${volInt(a.n)}</b> ${a.n === 1 ? 'case' : 'cases'} · ${finShort(a.ch)}</span></div>`).join('')}</li>` : ''}
-      <li style="display:block"><div style="margin-bottom:6px">Files</div>${st.files.map((f) => `<div style="display:flex;justify-content:space-between;gap:12px"><span>${esc(f.name)}</span><span class="muted">${fmtDate(f.from)} to ${fmtDate(f.to)} · ${volInt(f.lines)} lines${f.skipped ? ` · ${volInt(f.skipped)} unreadable, left out` : ''}</span></div>`).join('')}</li>
+      <li style="display:block"><div style="margin-bottom:6px">Files</div>${st.files.map((f) => `<div style="display:flex;justify-content:space-between;gap:12px"><span>${esc(f.name)}${f.isNew ? '' : ' <span class="muted">· kept from earlier</span>'}</span><span class="muted">${fmtDate(f.from)} to ${fmtDate(f.to)} · ${volInt(f.lines)} lines${f.skipped ? ` · ${volInt(f.skipped)} unreadable, left out` : ''}</span></div>`).join('')}</li>
     </ul>
-    <p class="help" style="margin-top:12px">Saving replaces any earlier trace, so pick every month's file each time. Patients are matched by name inside this browser only to follow them from a clinic visit to a later procedure. What is saved is counts and hospital facility charges by clinic provider, clinic, proceduralist, type, month and time since the visit. Many of those cells are a single case, so the detail is as fine as one procedure's charge for a named provider and month. Patient names, account numbers, file names and payments are not stored and never leave this browser. This does not change provider billing: load the same files there, one month at a time, as before.</p>`;
+    <p class="help" style="margin-top:12px">${storeOk ? 'This computer now keeps what the trace needs from each file you pick: visit dates, providers, places and hospital charges, filed under scrambled codes in place of patient names and account numbers. It stays in this browser, is never sent to the website, and means next month you only add the new file (uploading the month\'s RVU report does it for you).' : 'This browser cannot keep earlier months, so pick every month\'s file each time.'} Saving replaces the earlier trace with this one. Patients are matched by name inside this browser only to follow them from a clinic visit to a later procedure. What is saved is counts and hospital facility charges by clinic provider, clinic, proceduralist, type, month and time since the visit. Many of those cells are a single case, so the detail is as fine as one procedure's charge for a named provider and month. Patient names, account numbers, file names and payments are not stored and never leave this browser. This does not change provider billing: load the same files there, one month at a time, as before.</p>`;
   openModal({ title: 'Trace patients from clinic to procedure — review before saving', wide: true, body, submitLabel: 'Save the trace', onSubmit: () => { applyPathways(meta, records); return true; } });
 }
 function applyPathways(meta, records) {
@@ -5766,7 +5896,7 @@ function pwDeptHTML(rec) {
   const meta = pwMeta(), hasBilling = chgRecords().some((r) => r.dept === rec.code && !chgIsFac(r));
   /* only a clinic that patients visit can be a place they came from: not the operating room, imaging or an inpatient unit */
   if (!meta) return hasBilling && finGroupOf(rec.code) === 'clinic' && !PW_NOT_SOURCE.test(rec.label) ? `<section class="card no-print" style="margin-top:14px"><div class="card-head"><h2>Surgeries and procedures patients had after a visit here</h2><span class="hint">not traced yet</span></div>
-      <p class="muted" style="margin:0">${isAdmin() ? 'To see which surgeries, endoscopies and procedures followed a visit here, open <a href="#/reports/billing" data-act="bl-view" data-v="path">Provider billing, Clinic to procedure</a> and choose <b>Trace patients to procedures</b>. Pick all the monthly RVU report files together.' : 'The administrator can trace which surgeries, endoscopies and procedures followed a visit here, from the monthly RVU reports.'}</p></section>` : '';
+      <p class="muted" style="margin:0">${isAdmin() ? 'To see which surgeries, endoscopies and procedures followed a visit here, open <a href="#/reports/billing" data-act="bl-view" data-v="path">Provider billing, Clinic to procedure</a> and choose <b>Trace patients to procedures</b>. Pick all the monthly RVU report files together the first time; after that each new month is added when its RVU report is uploaded.' : 'The administrator can trace which surgeries, endoscopies and procedures followed a visit here, from the monthly RVU reports.'}</p></section>` : '';
   const win = pwWindow(), mine = pwRecords().filter((r) => r.dept === rec.code), byProv = {};
   if (!mine.length && !(meta.depts || []).includes(rec.code)) return '';   // the trace found no clinic visits here, so "none found" would say nothing
   mine.filter((r) => !r.all).forEach((r) => { (byProv[r.provider] = byProv[r.provider] || []).push(r); });
@@ -5859,8 +5989,8 @@ async function exportPathExcel(name) {
 function viewBillingPath(actions, filterCard) {
   const meta = pwMeta(), win = pwWindow();
   const head = finHead('Provider billing', 'Clinic to procedure: the surgeries, endoscopies and procedures each clinic\'s patients went on to.', 'billing', actions) + filterCard;
-  if (!meta) return head + `<div class="card empty"><p style="margin:0 0 8px;font-size:17px"><b>No trace has been run yet.</b></p>
-      <p class="muted" style="max-width:680px;margin:0 auto">${isAdmin() ? 'Click <b>Trace patients to procedures</b> and pick all the monthly Meditech "Performing Provider RVU" files together (hold Ctrl or Shift, or Command on a Mac, while you click them). The browser follows each patient from a clinic visit to any surgery, endoscopy or procedure in the 180 days after it, and saves counts and facility charges only.' : 'Ask the administrator to run the trace from the monthly RVU reports.'}</p></div>`;
+  if (!meta) return head + pwKeptNoteHTML() + `<div class="card empty"><p style="margin:0 0 8px;font-size:17px"><b>No trace has been run yet.</b></p>
+      <p class="muted" style="max-width:680px;margin:0 auto">${isAdmin() ? 'Click <b>Trace patients to procedures</b> and pick all the monthly Meditech "Performing Provider RVU" files together (hold Ctrl or Shift, or Command on a Mac, while you click them). The browser follows each patient from a clinic visit to any surgery, endoscopy or procedure in the 180 days after it, and saves counts and facility charges only. That is a one-time step on this computer: afterwards, uploading each new month\'s RVU report brings the trace up to date by itself.' : 'Ask the administrator to run the trace from the monthly RVU reports.'}</p></div>`;
   const all = pwRecords().filter((r) => r.all), byPlace = {};
   all.forEach((r) => { const k = r.dept || 'loc:' + r.loc; (byPlace[k] = byPlace[k] || { dept: r.dept, loc: r.loc, recs: [] }).recs.push(r); });
   /* who works in each clinic: everyone billing there, and everyone the trace saw patients visit there */
@@ -5875,7 +6005,7 @@ function viewBillingPath(actions, filterCard) {
     { l: `Followed a clinic visit within ${win} days`, v: volInt(traced), c: meta.procs ? `${finPctText(finPct(traced, meta.procs))} of cases, with a provider other than the one who did the procedure` : '' },
     { l: 'Files traced', v: volInt((meta.files || []).length), c: pwCoverage(meta) },
   ];
-  return head + `
+  return head + pwKeptNoteHTML() + `
     <div class="kpis" style="margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">${kpis.map((k) => `<div class="kpi"><div class="label">${k.l}</div><div class="value" style="font-size:24px">${k.v}</div><span class="small">${k.c || ''}</span></div>`).join('')}</div>
     <section class="card"><div class="card-head"><h2>By clinic visited before the procedure</h2>${pwWinToggle()}</div>
       ${rows.length ? `<div class="table-wrap"><table class="breakdown bill tight">
@@ -6370,7 +6500,7 @@ function dsSelectionText() { const all = dsSurgeons(), ch = dsChosen(); return !
 function viewDownstream() {
   const meta = pwMeta(), actions = `${meta ? `<button class="btn" data-act="print">${ico('i-print')}Print</button><button class="btn" data-act="ds-xlsx">${ico('i-download')}Export to Excel</button>` : ''}`;
   const head = finHead('Downstream impact', 'Where each surgeon\'s cases came from: the clinic visits before the procedure, and the referrals sent to them.', 'downstream', actions);
-  if (!meta || !pwRaw().length) return head + `<div class="card empty"><p style="margin:0 0 8px;font-size:17px"><b>This report is built from the clinic to procedure trace, which has not been run yet.</b></p><p class="muted" style="max-width:660px;margin:0 auto">${isAdmin() ? 'Open <a href="#/reports/billing" data-act="bl-view" data-v="path">Provider billing, Clinic to procedure</a>, choose <b>Trace patients to procedures</b> and pick every monthly RVU report file together.' : 'Ask the administrator to run the trace from the monthly RVU report files.'}</p></div>`;
+  if (!meta || !pwRaw().length) return head + `<div class="card empty"><p style="margin:0 0 8px;font-size:17px"><b>This report is built from the clinic to procedure trace, which has not been run yet.</b></p><p class="muted" style="max-width:660px;margin:0 auto">${isAdmin() ? 'Open <a href="#/reports/billing" data-act="bl-view" data-v="path">Provider billing, Clinic to procedure</a>, choose <b>Trace patients to procedures</b> and pick every monthly RVU report file together. That is needed once; after that each new month is added when its RVU report is uploaded.' : 'Ask the administrator to run the trace from the monthly RVU report files.'}</p></div>`;
   const D = dsCompute(), { T, win, chosen, all, hasSur } = D, G = dsGroups(), srcDef = DS_SRC.find((x) => x[0] === D.src);
   const refs = dsReferrals(chosen, meta.visitFrom || ''), rt = refFindTally(refs), dash = '<span class="muted">—</span>', cnt = (v) => (v ? volInt(v) : dash), money = (v) => (v ? finMoney(v) : dash), share = (a, b) => (b ? finPctText(finPct(a, b)) : '—');
   const picked = ui.ds.sel && chosen.length !== all.length, chips = picked && chosen.length <= 8 ? chosen.map((s) => `<span class="tag" style="margin:0 6px 6px 0">${esc(s.name)} <button class="btn link" data-act="ds-drop" data-att="${esc(s.att)}" aria-label="Remove ${esc(s.name)}" style="margin-left:4px">×</button></span>`).join('') : '';
@@ -7100,6 +7230,8 @@ const actions = {
   'fin-tab': (el) => { ui.fin.tab = el.dataset.v; document.querySelectorAll('#view .ftab').forEach((d) => d.classList.toggle('ftab-off', d.dataset.ftab !== el.dataset.v)); document.querySelectorAll('#view .ftabs button').forEach((b) => b.classList.toggle('on', b === el)); const top = document.querySelector('#view .ftabs').getBoundingClientRect().top + window.scrollY - 90; if (window.scrollY > top) window.scrollTo(0, top); },
   'ph-tab': (el) => { ui.ph.tab = el.dataset.v; const y = window.scrollY; rerender(); window.scrollTo(0, Math.min(y, 260)); },
   'pw-clear': () => clearPathways(),
+  'pw-forget': () => pwForget(),
+  'pw-rerun': () => pwRerun(),
   'pw-xlsx': (el) => exportPathExcel(el.dataset.prov || ''),
   'cpt-xlsx': () => exportCodesExcel(),
   'cpt-xlsx-dept': (el) => { const d = finDept(el.dataset.dept); ui.cptx = { recs: chgRecords().filter((r) => r.dept === el.dataset.dept && !chgIsFac(r)), fac: false, who: 'All providers', where: d ? d.label : '' }; exportCodesExcel(); },

@@ -151,7 +151,8 @@ links each procedure to clinic services the same patient had with another provid
 never count, and a same-day line counts only with an office visit code. Only counts and hospital facility charges by
 clinic provider, clinic, proceduralist, type, month and time since the visit are stored: no patient names, account
 numbers, file names or payments. It shows where patients went next, not who referred them. Each run replaces the
-last; **Remove the trace** deletes it. The Clinic financials overview opens with **What stands
+last; **Remove the trace** deletes it. Picking every file is a one-time step on each computer (see *What the trace
+keeps on this computer* below). The Clinic financials overview opens with **What stands
 out**: the largest losses, the biggest budget misses and their main cause, departments within reach of break-even,
 and what closing each clinic's visit-coding gap to the NWSH average would be worth. Months uploaded before this
 version need their RVU report uploaded again for facility charges to be tied to an attending.
@@ -217,6 +218,17 @@ Changes are only worked out between whole periods. A billing quarter is compared
 ## Providers who do not belong to a clinic
 
 Meditech files a charge under the location where it was entered, so a provider from another service can appear under a clinic they are not part of. On a clinic's Provider Impact tab an administrator can open **Change who counts here** and untick them. They stay on the Provider billing report under that location, and are left out of the clinic's providers, pay planner, visit coding, downstream figures and Excel exports; the page lists who was left out. The statement itself is finance's and is not changed. Creekmore and Sarkis are taken off Women's Care out of the box (`FIN_NOT_HERE` in `index.html`). After changing this, run **Trace patients to procedures** again so the "each case once" totals drop their visits too; the page shows a notice until then.
+
+## What the trace keeps on this computer
+
+The trace follows a patient from one month's RVU file into another, and the website never holds patient names or account numbers. So that the earlier files do not have to be picked again each month, the administrator's browser keeps what the trace needs from every file it reads: visit dates, providers, places and hospital charges, filed under scrambled codes in place of patient names and account numbers. It sits in that browser's own storage on that computer (IndexedDB, database `docdock-trace`) and is never sent to the website.
+
+- **Each month:** upload the month's RVU report to Provider billing as usual. The same file is kept for the trace, and when every month the trace was built from is on that computer, the trace is brought up to date by itself.
+- **First time on a computer:** click **Trace patients to procedures** (shown on every Provider billing view) and pick the monthly files once. If only some months are missing, the page names them and only those files need picking.
+- **Run the trace again from these** rebuilds the trace from the kept months with no file to pick, for example after a provider is taken off a clinic.
+- **Forget the kept months** removes them from that computer. Clearing the browser's site data does the same. A private window cannot keep anything, so there every file has to be picked each time, as before.
+
+The kept data holds visit and procedure dates for coded patients, so treat the computer it is on like one that holds the RVU files themselves.
 
 ## Modifier 25
 
