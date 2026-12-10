@@ -81,7 +81,8 @@ cares), by month, modality and facility, with a resulted and cancelled count. Pi
 everyone, choose a period, and turn modalities and facilities on and off. Matched physicians get an "Imaging
 referrals to NWSH" card on their page, and the physicians list can sort by imaging exams ordered.
 - **Upload imaging referrals** (administrator, on the Imaging referrals page or in Settings) reads the Meditech
-  imaging export (.txt or .csv with SITE NAME, CATEGORY, SVC DATE, STATUS, REFERRING columns) in the browser.
+  imaging export (.txt, .csv or an Excel workbook with SITE NAME, CATEGORY, SVC DATE, STATUS, REFERRING columns) in the browser.
+  In a workbook with several sheets only the one with the most rows is read, so exams are not counted twice.
   Patient columns are dropped on the spot; only counts by provider, month, modality and facility are stored.
   The months in the file replace what is stored for those months; other months stay.
 - **Download data file** writes the stored counts as a .json that can be uploaded again.

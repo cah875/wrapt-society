@@ -565,7 +565,7 @@
 <input type="file" id="import-input" accept="application/json,.json" hidden>
 <input type="file" id="meditech-input" accept=".pdf,.json,.txt,application/pdf,application/json,text/plain" hidden>
 <input type="file" id="csv-input" accept=".csv,text/csv" hidden>
-<input type="file" id="imaging-input" accept=".txt,.csv,.json,text/plain,text/csv,application/json" hidden>
+<input type="file" id="imaging-input" accept=".txt,.csv,.json,.xlsx,.xls,text/plain,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
 <input type="file" id="fin-input" accept=".xlsm,.xlsx,.json,application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/json" hidden>
 <input type="file" id="chg-input" accept=".txt,.csv,.json,text/plain,text/csv,application/json" hidden>
 <input type="file" id="pw-input" accept=".txt,.csv,text/plain,text/csv" multiple hidden>
@@ -4248,9 +4248,10 @@ async function readSpreadsheetRows(file) {
   if (name.endsWith('.csv') || name.endsWith('.txt')) return parseCSV(await file.text());
   if (!window.XLSX) { try { await loadScript('lib/xlsx.full.min.js'); } catch { throw new Error('the spreadsheet reader (lib/xlsx.full.min.js) is missing from the web folder'); } }
   const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
-  let best = null;
-  for (const sn of wb.SheetNames) { const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' }); if (rows.length > 1 && (!best || rows.length > best.length)) best = rows; }
+  let best = null, bestName = '', withRows = 0;
+  for (const sn of wb.SheetNames) { const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' }); if (rows.length > 1) withRows++; if (rows.length > 1 && (!best || rows.length > best.length)) { best = rows; bestName = sn; } }
   if (!best) throw new Error('the workbook has no data rows');
+  best.sheetName = bestName; best.sheetCount = withRows;   // the sheet with the most rows is read; the others are left alone
   return best;
 }
 function volCellDate(v) {
@@ -6706,7 +6707,7 @@ function imgBuildFromExport(rows, fileName) {
   const norm = (h) => String(h || '').toLowerCase().replace(/[^a-z0-9#]/g, '');
   const hdr = rows[0].map(norm); const col = (names) => names.map((n) => hdr.indexOf(n)).find((i) => i >= 0);
   const iSite = col(['sitename', 'site', 'facility']), iCat = col(['category', 'modality']), iDate = col(['svcdate', 'servicedate', 'dateofservice', 'examdate', 'date']), iRef = col(['referring', 'referringprovider', 'referringphysician', 'ordering', 'orderingprovider']), iAtt = col(['attending']), iProc = col(['procedure', 'exam', 'procedurename', 'examname']);
-  const statusIdx = hdr.map((h, i) => (h === 'status' || h === 'orderstatus' || h === 'reportstatus' ? i : -1)).filter((i) => i >= 0);
+  const statusIdx = hdr.map((h, i) => (/^status\d?$/.test(h) || h === 'orderstatus' || h === 'reportstatus' ? i : -1)).filter((i) => i >= 0);
   const iOrd = hdr.indexOf('orderstatus') >= 0 ? hdr.indexOf('orderstatus') : statusIdx[0], iRpt = hdr.indexOf('reportstatus') >= 0 ? hdr.indexOf('reportstatus') : statusIdx[1];
   if (iCat === undefined || iDate === undefined || (iRef === undefined && iAtt === undefined)) throw new Error('this does not look like the Meditech imaging export (needs CATEGORY, SVC DATE and REFERRING columns)');
   const agg = {}, refNames = {}, today = todayISO(); let kept = 0, skipped = 0, testRows = 0, minDate = '', maxDate = '', cancelled = 0, future = 0, maxPast = '', guidance = 0; const months = new Set();
@@ -6757,6 +6758,7 @@ async function importImaging(file) {
   try {
     const name = (file.name || '').toLowerCase();
     if (name.endsWith('.json')) parsed = imgParseJSON(await file.text());
+    else if (/\.xlsx?$/.test(name)) { toast('Reading the workbook…'); const rows = await readSpreadsheetRows(file); parsed = imgBuildFromExport(rows, file.name); if (rows.sheetCount > 1) parsed.sheet = { name: rows.sheetName, of: rows.sheetCount }; }
     else { toast('Reading the export…'); parsed = imgBuildFromExport(parseCSV(await file.text()), file.name); }
   } catch (e) { toast('That file could not be read: ' + (e && e.message ? e.message : e), 'err'); return; }
   if (!parsed.records.length) { toast('No imaging exams were found in that file. Use the Meditech imaging export with CATEGORY, SVC DATE, STATUS and REFERRING columns.', 'err'); return; }
@@ -6766,6 +6768,7 @@ async function importImaging(file) {
   const top = parsed.records.map((r) => ({ r, n: r.series.reduce((a, e) => a + e.n, 0) })).sort((a, b) => b.n - a.n);
   const body = `
     <p>${parsed.total !== null ? `<b>${volInt(parsed.total)}</b> rows read, <b>${volInt(parsed.kept)}</b> imaging exams kept` : `<b>${volInt(parsed.kept)}</b> imaging exams`} for <b>${volInt(parsed.records.length)}</b> referring provider${parsed.records.length === 1 ? '' : 's'}${parsed.from ? `, ${fmtDate(parsed.from)} to ${fmtDate(parsed.asOf)}` : ''}.</p>
+    ${parsed.sheet ? `<div class="notice info" style="margin:10px 0">${ico('i-info')}<div>This workbook has ${parsed.sheet.of} sheets. Only <b>${esc(parsed.sheet.name)}</b>, the one with the most rows, was read, so exams are not counted twice. If that is not the sheet with every exam on it, cancel and save that sheet as its own file.</div></div>` : ''}
     <ul class="list small" style="margin:10px 0">
       <li><span>Months in this file (these replace what is stored for the same months)</span><b>${parsed.months.length > 6 ? `${fmtMonth(parsed.months[0])} to ${fmtMonth(parsed.months[parsed.months.length - 1])} (${parsed.months.length})` : parsed.months.map(fmtMonth).join(', ')}</b></li>
       <li><span>Referring providers matched to a physician record</span><b>${matched} of ${parsed.records.length}</b></li>
