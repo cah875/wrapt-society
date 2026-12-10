@@ -2643,7 +2643,23 @@ function refListRows(opts = {}) {
    dates are reduced to initials on the spot; only the MRN and initials leave this function. */
 const MT_TYPES = ['Surgery', 'CT', 'MRI', 'Ultrasound', 'DEXA', 'IPM', 'Mammography', 'Outpatient', 'XRAY', 'X-Ray', 'Nuclear Medicine', 'PET', 'Lab', 'Hand to Shoulder Clearance',
   'Axis Spine Center Referral', 'Axis Spine - Inbound Referral', 'Family Med Dalton Referral', 'Family Med PF Referral', 'Family Med Athol Referral', 'Family Med St Maries Referral',
-  'NW Pediatrics Referral', 'ENT Referral', 'NW Urgent Care PF Referral', 'NW Urgent Care Athol Referral', 'Internal Medicine Referral', 'General & Breast Referral', "NW Women's Care Referral"];
+  'NW Pediatrics Referral', 'ENT Referral', 'NW Urgent Care PF Referral', 'NW Urgent Care Athol Referral', 'Internal Medicine Referral', 'General & Breast Referral', "NW Women's Care Referral",
+  'Occupational Therapy Referral', 'NW Urgent Care CDA Referral', 'Hand to Shoulder Center Ref', 'Hand to Shoulder Center Referral', 'NW Pre Surg Clinic Referral', 'Sleep Center Referral', 'General Surgery & GI Referral',
+  'Lakeland Imm Care Referral', 'NW Pulmonary Referral', 'Occ Med PF Referral', 'Occ Medicine CDA Referral'];
+/* Referral types the list above does not know, worked out from the file itself. On each record the type is the tail of
+   "Last,First [middle] <type>", so a tail shared by several records is a type and whatever sits in front of it is the
+   rest of the patient's name. Keeps a middle name from ever being stored as part of a type. */
+function mtLearnTypes(heads) {
+  const count = new Map();
+  heads.forEach((words) => { for (let i = 1; i < words.length; i++) { const s = words.slice(i).join(' '); count.set(s, (count.get(s) || 0) + 1); } });
+  return (words) => {
+    for (let i = 1; i < words.length; i++) {
+      const n = count.get(words.slice(i).join(' ')) || 0, shorter = i + 1 < words.length ? count.get(words.slice(i + 1).join(' ')) || 0 : 0;
+      if (n >= 4 && n >= shorter * 0.25) return /^Ref(erral)?$/.test(words.slice(i).join(' ')) ? -1 : i;
+    }
+    return -1;
+  };
+}
 const MT_LABELS = ['Auth/Ref Order', 'Auth Status', 'Referred By Prov', 'Destination', 'Referred to Location', 'Referred To Prov', 'Referred to Prov Group', 'Insurance', 'Status Date', 'Needed by Date', 'Exp Date', 'Order Start Date', 'Order Status', 'Assigned User', 'Referred by Provider', 'Referred by Location', 'Referred by Provider Group', 'Referred to Provider', 'Referred to Location', 'Referred To Provider Group', 'Authorization Number', 'Referral Number', 'Assigned User', 'Needed by Date', 'Order Diagnosis', 'Order Status', 'Birthdate'];
 function mtDate(s) { const m = /^(\d\d)\/(\d\d)\/(\d\d)(?:\d\d)?/.exec((s || '').trim()); if (!m) return ''; const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${m[1]}-${m[2]}`; }
 /* What makes two worklist lines the same referral. The Eff Date is left out on purpose: it is the start
@@ -2652,31 +2668,48 @@ function meditechKey(row) { return row.referralNumber ? 'ref:' + row.referralNum
 function mtName(s) { /* "Last,First M" -> { last, first } */ const m = /^([^,]+),\s*(.+)$/.exec((s || '').trim()); return m ? { last: m[1].trim(), first: m[2].trim() } : null; }
 function parseMeditechWorklist(raw) {
   let text = String(raw || '');
-  const run = /ARM Tracking Date:\s*([\d/]+ [\d:]+)/.exec(text); const trackingDate = run ? run[1] : '';
+  const run = /ARM\s+Tracking\s+Date:\s*([\d/]+\s+[\d:]+)/.exec(text); const trackingDate = run ? run[1].replace(/\s+/g, ' ') : '';
   text = text.replace(/\s+/g, ' ').replace(/Northwest Specialty Hospital Referrals(?: - \w+)? Page:\s*\d+ ARM Tracking Date:\s*[\d/]+ [\d:]+ \S+,\S+ /g, ' § ');
   // a page break can split the "... Provider Group" label, leaving a stray "Group" on the next page
   text = text.replace(/(Referred by Provider|Referred To Provider) (Referred to Provider )?§ ?Group /g, '$1 Group $2').replace(/ § /g, ' ').replace(/\s+/g, ' ');
-  const rows = [], warnings = [];
+  const rows = [], warnings = [], newTypes = {};
   const re = /Eff Date Order Freq Name Referral Type (.*?) Medical Record Number ([A-Za-z]*\d+)/g;
+  const headRe = /^(\d\d\/\d\d\/\d\d(?:\d\d)?) (?:(Routine|Urgent|Stat|STAT|ASAP) )?(.*)$/;
   let m, n = 0;
+  /* first pass: the name-and-type words of every record whose type is not on the known list */
+  const unknownHeads = [];
+  while ((m = re.exec(text))) {
+    const cut = m[1].indexOf(' Auth/Ref Order '); if (cut < 0) continue;
+    const hm = headRe.exec(m[1].slice(0, cut)); if (!hm) continue;
+    const words = hm[3].split(' '); let known = false;
+    for (let i = 1; i < words.length && !known; i++) known = MT_TYPES.includes(words.slice(i).join(' '));
+    if (!known) unknownHeads.push(words);
+  }
+  const learned = mtLearnTypes(unknownHeads);
+  re.lastIndex = 0;
   while ((m = re.exec(text))) {
     n++;
     const body = m[1], mrn = m[2];
     const cut = body.indexOf(' Auth/Ref Order ');
     if (cut < 0) { warnings.push(`Record ${n} (MRN ${mrn}) is missing its detail section and was skipped.`); continue; }
     const head = body.slice(0, cut), rest = body.slice(cut + 1);
-    const hm = /^(\d\d\/\d\d\/\d\d(?:\d\d)?) (?:(Routine|Urgent|Stat|STAT|ASAP) )?(.*)$/.exec(head);
+    const hm = headRe.exec(head);
     if (!hm) { warnings.push(`Record ${n} (MRN ${mrn}) has an unreadable first line and was skipped.`); continue; }
     // split "Last,First M [extras] <Referral Type>"
     let nameType = hm[3], referralType = '', nameStr = '';
     const words = nameType.split(' ');
     for (let i = 1; i < words.length && !referralType; i++) { const suffix = words.slice(i).join(' '); if (MT_TYPES.includes(suffix)) { referralType = suffix; nameStr = words.slice(0, i).join(' '); } }
     if (!referralType) {
-      // unknown type: drop the name token, middle initials, suffixes and nicknames, keep the rest
-      const w = words.slice(); nameStr = w.shift() || '';
-      while (w.length > 1 && /^([A-Z]\.?|[A-Z]{2}|Jr\.?|Sr\.?|II|III|IV|2nd|3rd|'.*'|".*")$/.test(w[0])) w.shift();
-      referralType = w.join(' ');
-      warnings.push(`Record ${n} (MRN ${mrn}): referral type "${referralType}" is new to the reader; please check it.`);
+      const at = learned(words);
+      if (at > 0) {
+        // a type this file uses on several records
+        referralType = words.slice(at).join(' '); nameStr = words.slice(0, at).join(' ');
+        newTypes[referralType] = (newTypes[referralType] || 0) + 1;
+      } else {
+        // seen too rarely to tell the type from the end of the name: store no type text at all
+        nameStr = words[0] || ''; referralType = 'Other referral';
+        warnings.push(`Record ${n} (MRN ${mrn}): the referral type could not be told apart from the patient's name, so it is saved as "Other referral".`);
+      }
     }
     const nm = mtName(nameStr);
     const initials = nm ? ((nm.first[0] || '') + (nm.last[0] || '')).toUpperCase() : '';
@@ -2709,6 +2742,7 @@ function parseMeditechWorklist(raw) {
   }
   const tail = /Eff Date Order Freq Name Referral Type [^]*$/.exec(text.slice(text.lastIndexOf('Medical Record Number') + 1));
   if (tail) warnings.push('The last record in the file is cut off and was skipped.');
+  Object.entries(newTypes).sort((a, b) => b[1] - a[1]).forEach(([t, c]) => warnings.unshift(`Referral type "${t}" is new to the reader (${c} line${c === 1 ? '' : 's'}); it was read from the file. Please check it looks right.`));
   return { trackingDate, rows, warnings, total: n };
 }
 /* Groups what Meditech says into what the tracker shows. */
@@ -2729,7 +2763,7 @@ function meditechParty(nameStr, fallbackLabel) {
   return { label: fallbackLabel };
 }
 function meditechLeg(row, trackingDate) {
-  const clinic = / Referral$/.test(row.referralType) ? row.referralType.replace(/ Referral$/, '') : '';
+  const clinic = / Ref(erral)?$/.test(row.referralType) && row.referralType !== 'Other referral' ? row.referralType.replace(/ Ref(erral)?$/, '') : '';
   const from = meditechParty(row.referredBy, row.referredByLocation || clinic || 'Not listed in Meditech');
   const to = meditechParty(row.referredTo, row.referredToLocation || row.referredToGroup || (row.destination === 'Inside' ? 'NWSH ' + row.referralType : row.referralType || 'Not recorded'));
   const pri = row.priority && row.priority.toLowerCase() !== 'routine' ? row.priority.toUpperCase() + ' · ' : '';
@@ -2774,6 +2808,19 @@ function repairMeditechData() {
   const today = todayISO();
   db.referrals.forEach((r) => {
     if (r.meditechKey && legacyKey(r.meditechKey) !== r.meditechKey) { r.meditechKey = legacyKey(r.meditechKey); fixed++; }
+    /* an earlier reader did not know some referral types: it could keep a patient's middle name in front of one, or drop a leading "NW". Put the type right. */
+    r.legs.forEach((l) => {
+      const was = l.meditech && l.meditech.referralType; if (!was || MT_TYPES.includes(was)) return;
+      const type = MT_TYPES.includes('NW ' + was) ? 'NW ' + was : MT_TYPES.filter((t) => was.endsWith(' ' + t)).sort((a, b) => b.length - a.length)[0]; if (!type) return;
+      const esc2 = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), tail = / Referral$/.test(was) && / Referral$/.test(type);
+      const find = tail ? new RegExp(esc2(was.replace(/ Referral$/, '')) + '( Referral)?', 'g') : new RegExp(esc2(was), 'g');
+      const swap = (s) => (typeof s === 'string' && s ? s.replace(find, (_, r) => (tail ? type.replace(/ Referral$/, '') + (r || '') : type)) : s);
+      l.meditech.referralType = type; l.service = swap(l.service);
+      if (l.from) l.from.label = swap(l.from.label); if (l.to) l.to.label = swap(l.to.label);
+      (l.log || []).forEach((e) => { e.text = swap(e.text); });
+      if (r.meditechKey) r.meditechKey = r.meditechKey.split('|' + was + '|').join('|' + type + '|');
+      fixed++;
+    });
     r.legs.forEach((l) => {
       if (!l.meditech || !(l.sentDate > today) || l.scheduledDate) return;
       const start = l.sentDate; l.scheduledDate = start;

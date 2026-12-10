@@ -54,7 +54,10 @@ follow-up date. Follow-ups roll into a queue (overdue / due this week / just min
 - **Import from Meditech**: in Meditech Expanse open ARM Tracking → the *Referrals - All* worklist, print it to
   PDF, then on the Referrals page click *Import from Meditech* and pick the PDF. New referrals are added, ones
   already tracked get their Meditech status updated, nothing entered by hand is overwritten. Patients are
-  stored by MRN and initials only; names and birth dates in the PDF are dropped on the spot. The same button
+  stored by MRN and initials only; names and birth dates in the PDF are dropped on the spot. A referral type
+  the reader has not met before is worked out from the file itself (a type is whatever several records end
+  with) and listed once in the review, so a middle name can never be kept as part of a type; a type seen too
+  rarely to be sure of is saved as "Other referral". Records saved by earlier versions are corrected on load. The same button
   also accepts a `.json` worklist file prepared outside the app. Do not upload worklist files to the web
   folder — they go through the browser only.
 
