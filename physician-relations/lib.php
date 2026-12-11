@@ -1,6 +1,6 @@
 <?php
 /*
-  Northwest Specialty Hospital — Physician Relations
+  Northwest Specialty Hospital — Clinic Impact
   Shared pieces used by api.php and digest.php. Nothing to edit here.
 */
 declare(strict_types=1);
@@ -155,8 +155,8 @@ function sendMail(string $to, string $subject, string $body): bool {
   $host = preg_replace('/^www\./', '', explode(':', $_SERVER['HTTP_HOST'] ?? 'localhost')[0]);
   $from = $CFG['mail_from'] ?? ('noreply@' . $host);
   $smtp = $CFG['smtp'] ?? [];
-  if (!empty($smtp['host']) && !empty($smtp['user']) && !empty($smtp['pass'])) return smtpSend($smtp, $from, 'Physician Relations', $to, $subject, $body, $MAIL_ERROR);
-  $headers = "From: Physician Relations <$from>\r\nReply-To: $from\r\nContent-Type: text/plain; charset=UTF-8\r\nX-Mailer: PHP\r\n";
+  if (!empty($smtp['host']) && !empty($smtp['user']) && !empty($smtp['pass'])) return smtpSend($smtp, $from, 'Clinic Impact', $to, $subject, $body, $MAIL_ERROR);
+  $headers = "From: Clinic Impact <$from>\r\nReply-To: $from\r\nContent-Type: text/plain; charset=UTF-8\r\nX-Mailer: PHP\r\n";
   $ok = @mail($to, $subject, $body, $headers);
   if (!$ok) $MAIL_ERROR = 'The server\'s built-in mailer refused the message. Set up the SMTP mailbox in config.php.';
   return $ok;
@@ -194,7 +194,7 @@ function smtpSend(array $s, string $from, string $fromName, string $to, string $
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: 8bit',
-    'X-Mailer: Physician Relations',
+    'X-Mailer: Clinic Impact',
     '',
     preg_replace('/^\./m', '..', str_replace(["\r\n", "\r"], "\n", $body) === $body ? str_replace("\n", "\r\n", $body) : str_replace("\n", "\r\n", str_replace(["\r\n", "\r"], "\n", $body))),
   ]);

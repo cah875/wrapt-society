@@ -1,10 +1,13 @@
-# Physician Relations — Northwest Specialty Hospital
+# Clinic Impact, by BenchWise Health
 
-Physician CRM + referral / order tracking, built to be dropped into a web folder as-is.
+Physician CRM + referral / order tracking, built to be dropped into a web folder as-is. This copy is set up for
+Northwest Specialty Hospital. The product was called Physician Relations and DocDock before it was named Clinic Impact.
 
 ```
 physician-relations/
-  index.html    the whole app (logo and brand embedded)
+  index.html    the whole app
+  brand/        Clinic Impact and BenchWise Health logos (SVG) and brand-tokens.css; see "Brand" below
+  favicon.ico, icon-512.png, apple-touch-icon.png    browser tab and home screen icons
   api.php       the server side — talks to the database
   config.php    logins (edit this one)
   .htaccess     keeps the database private
@@ -88,7 +91,7 @@ referrals to NWSH" card on their page, and the physicians list can sort by imagi
 - **Download data file** writes the stored counts as a .json that can be uploaded again.
 
 **Reports → Clinic financials** — upload the monthly *NWSH Departmental Operating Statements* workbook (.xlsm) and
-DocDock reads every department tab (33001 Internal Medicine through 88100 Inland Shoulder Clinic, imaging included;
+Clinic Impact reads every department tab (33001 Internal Medicine through 88100 Inland Shoulder Clinic, imaging included;
 hospital departments optional). For each department it keeps visits, gross and net revenue, allowances, every expense
 category with its GL lines, EBITDA, fixed and variable cost, break-even volume and staffing hours, by month, with the
 budget and the prior year. The overview ranks departments by EBITDA and by how much of break-even volume they reach;
@@ -159,7 +162,7 @@ and what closing each clinic's visit-coding gap to the NWSH average would be wor
 version need their RVU report uploaded again for facility charges to be tied to an attending.
 
 **Imaging referrals** leave cancelled orders out of every count. Meditech files C-arm time during pain injections
-and surgery under Interventional Radiology ("IR Fluoroscopy <1hr / >1hr"); DocDock moves those lines to their own
+and surgery under Interventional Radiology ("IR Fluoroscopy <1hr / >1hr"); Clinic Impact moves those lines to their own
 "Procedure Fluoroscopy" group, switched off unless turned on, so Interventional Radiology shows real IR referrals
 (arthrograms, myelograms, lines and ports). Re-upload the imaging export once for this to apply to stored months.
 
@@ -250,7 +253,7 @@ A month still in progress is never used. Providers with very small volumes are l
 
 ## Reports loaded and how current they are
 
-Settings, Backups & Data opens with a table of every outside report DocDock is built from: where it comes from, the newest date inside it, when it was last uploaded and by whom, and what it feeds. Home has a link to it, "How current is this data?". The six rows are the Referrals - All worklist, the Performing Provider RVU report, the clinic to procedure trace (the same RVU files), the imaging export, the surgical case export and finance's departmental operating statements.
+Settings, Backups & Data opens with a table of every outside report Clinic Impact is built from: where it comes from, the newest date inside it, when it was last uploaded and by whom, and what it feeds. Home has a link to it, "How current is this data?". The six rows are the Referrals - All worklist, the Performing Provider RVU report, the clinic to procedure trace (the same RVU files), the imaging export, the surgical case export and finance's departmental operating statements.
 
 ## Downstream impact
 
@@ -259,3 +262,12 @@ Settings, Backups & Data opens with a table of every outside report DocDock is b
 "Of a visit at" chooses which visits count: **Other clinics** (anywhere except the surgeon's own clinic, which is any clinic where they billed visits themselves), **Family medicine and urgent care**, or **Any clinic**. By surgeon counts each case once; by clinic and by clinic provider count a case once per clinic or provider, so they add up to more than the total. **Export to Excel** writes the same selection.
 
 The report needs the trace to be run on this version or later, because the trace now also keeps a row per surgeon and month. With an older trace it still opens, adds the counts up clinic by clinic, and says so. Like the rest of the trace it follows patients by name inside the browser and shows where a surgeon's patients had been, not proof of who referred them; the recorded referrals are the Referrals Sent section.
+
+## Brand
+The app is branded **Clinic Impact**, a product by **BenchWise Health**. The logo files in `brand/` are copied unchanged from `BenchWise-logo-kit/` at the top of the repository (the `clinic-impact` and `benchwise-health` sets; `surgical-performance` is a different product and is not used here). They must not be recolored, stretched, cropped or redrawn.
+
+- Sign-in screens: `clinic-impact-logo-stacked.svg`, 170 px tall, with a footer under the form showing `benchwise-health-logo-horizontal.svg` at 24 px tall and "© BenchWise Health LLC".
+- Header on every signed-in page and on a printed physician profile: `clinic-impact-logo-horizontal.svg` at 32 px tall (156 x 32).
+- Every logo sits on a white or near-white background today, so none of the `-reversed` files is used. Use the matching `-reversed` file if a logo is ever placed on a dark background.
+- `brand/brand-tokens.css` is loaded so the BenchWise colors and font stacks are available as `var(--bw-…)`. It is loaded in a way that changes no screen: the screens still use the Northwest Specialty Hospital colors and Open Sans. Fraunces and Inter are not loaded.
+- Upload the `brand` folder and the three icon files with `index.html`; the page shows broken images without them.

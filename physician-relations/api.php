@@ -1,6 +1,6 @@
 <?php
 /*
-  Northwest Specialty Hospital — Physician Relations
+  Northwest Specialty Hospital — Clinic Impact
   Server API. index.html talks to this file; you should not need to edit it.
 
   Everything is stored in the "data" folder next to this file:
@@ -220,7 +220,7 @@ try {
       elseif (!empty($task['clinicId'])) $link = $url . '/#/clinic/' . $task['clinicId'];
       if ($event === 'assigned') {
         $subject = $me['name'] . ' assigned you a task: ' . $task['title'];
-        $text = "Hello $first,\n\n{$me['name']} assigned you a task in Physician Relations:\n\n  {$task['title']}\n  Due: $due" . (!empty($task['details']) ? "\n\n  {$task['details']}" : '') . "\n\nOpen it: $link\n\nMark it done in the app when it is finished and {$me['name']} will be told automatically.";
+        $text = "Hello $first,\n\n{$me['name']} assigned you a task in Clinic Impact:\n\n  {$task['title']}\n  Due: $due" . (!empty($task['details']) ? "\n\n  {$task['details']}" : '') . "\n\nOpen it: $link\n\nMark it done in the app when it is finished and {$me['name']} will be told automatically.";
       } else {
         $subject = $me['name'] . ' completed: ' . $task['title'];
         $text = "Hello $first,\n\n{$me['name']} marked this task as done:\n\n  {$task['title']}" . (!empty($task['details']) ? "\n  {$task['details']}" : '') . "\n\nSee it: $link";
@@ -246,7 +246,7 @@ try {
       require_once __DIR__ . '/digest.php';
       $d = buildDigestFor($u, true);
       $text = $d ? $d['body'] : "Nothing is overdue, due this week, or at risk for you right now — on a real morning you would get no email.";
-      $subject = $d ? $d['subject'] : '[Test] Physician Relations morning email — nothing to report';
+      $subject = $d ? $d['subject'] : '[Test] Clinic Impact morning email — nothing to report';
       $sent = sendMail($u['email'], $subject, $text . "\n\n(This was a test send requested from Settings.)");
       if (!$sent) fail('The email could not be sent. ' . ($MAIL_ERROR ?: 'Check the mail settings in config.php.'));
       $via = !empty($CFG['smtp']['pass']) ? 'the ' . $CFG['smtp']['user'] . ' mailbox' : "the server's built-in mailer (unreliable on shared hosting — see config.php)";
@@ -266,8 +266,8 @@ try {
       $rec = userRecord($u); $rec['resetHash'] = hash('sha256', $token); $rec['resetExpires'] = time() + 30 * 60;
       saveUser($rec, 'system');
       $link = appUrl() . '/#/reset/' . $token;
-      $body = "Hello {$u['name']},\n\nSomeone asked to reset the password for the Physician Relations login \"{$u['username']}\".\n\nOpen this link within 30 minutes to choose a new password:\n$link\n\nIf you did not ask for this, you can ignore this email — your password has not changed.\n\nNorthwest Specialty Hospital — Physician Relations";
-      if (!sendMail($u['email'], 'Reset your Physician Relations password', $body)) error_log("physician-relations: email could not be sent; reset link for {$u['username']}: $link");
+      $body = "Hello {$u['name']},\n\nSomeone asked to reset the password for the Clinic Impact login \"{$u['username']}\".\n\nOpen this link within 30 minutes to choose a new password:\n$link\n\nIf you did not ask for this, you can ignore this email — your password has not changed.\n\nNorthwest Specialty Hospital — Clinic Impact";
+      if (!sendMail($u['email'], 'Reset your Clinic Impact password', $body)) error_log("physician-relations: email could not be sent; reset link for {$u['username']}: $link");
       out($generic);
     }
 

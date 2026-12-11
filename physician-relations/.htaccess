@@ -1,4 +1,4 @@
-# DocDock CRM — Physician Relations (docdockcrm.com)
+# Clinic Impact by BenchWise Health (docdockcrm.com)
 # Keeps the database and attachments private, forces HTTPS, turns off directory listings.
 Options -Indexes
 DirectoryIndex index.html

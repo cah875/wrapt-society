@@ -1,6 +1,6 @@
 <?php
 /*
-  Northwest Specialty Hospital — Physician Relations
+  Northwest Specialty Hospital — Clinic Impact
   ---------------------------------------------------
   This is the only file you normally need to edit on the web server.
 
@@ -13,7 +13,7 @@
   team  false keeps a login out of the "Who made the contact?" list.
 */
 return [
-  'app_name'     => 'Physician Relations',
+  'app_name'     => 'Clinic Impact',
   'idle_minutes' => 240,  // sign out after this many idle minutes (Settings → Sign-out timer overrides this)
   'max_file_mb'  => 15,   // largest attachment allowed
   'app_url'      => 'https://docdockcrm.com',       // used in emails

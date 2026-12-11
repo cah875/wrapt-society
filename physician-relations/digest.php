@@ -1,6 +1,6 @@
 <?php
 /*
-  Northwest Specialty Hospital — Physician Relations
+  Northwest Specialty Hospital — Clinic Impact
   Morning email digest.
 
   Each weekday morning this sends every team member one short email listing
@@ -108,12 +108,12 @@ function buildDigestFor(array $user, bool $isTest = false): ?array {
     $lines[] = '';
   }
   if ($soon || $tSoon) { $lines[] = 'DUE THIS WEEK'; foreach ($tSoon as $s) $lines[] = 'Task ' . $s[1]; foreach ($soon as $s) $lines[] = 'Follow-up ' . $s[1]; $lines[] = ''; }
-  $lines[] = "Open Physician Relations: $url";
+  $lines[] = "Open Clinic Impact: $url";
   $lines[] = '';
   $lines[] = 'You get this because these items are assigned to you. Turn it off in Settings → My login.';
   $n = count($overdue) + count($risk) + count($tOver);
   $soon = array_merge($tSoon, $soon);
-  $subject = ($isTest ? '[Test] ' : '') . ($n ? ($n === 1 ? '1 item needs' : "$n items need") . ' attention today' : count($soon) . ' follow-up' . (count($soon) === 1 ? '' : 's') . ' due this week') . ' — Physician Relations';
+  $subject = ($isTest ? '[Test] ' : '') . ($n ? ($n === 1 ? '1 item needs' : "$n items need") . ' attention today' : count($soon) . ' follow-up' . (count($soon) === 1 ? '' : 's') . ' due this week') . ' — Clinic Impact';
   return ['subject' => $subject, 'body' => implode("\n", $lines)];
 }
 
@@ -132,7 +132,7 @@ function buildWeeklySummary(): array {
     elseif (substr((string)($r['closedAt'] ?? ''), 0, 10) >= $weekAgo) { if ($st === 'complete') $done++; else $lost++; }
   }
   $newContacts = count(array_filter($d['contacts'], fn($c) => ($c['date'] ?? '') >= $weekAgo));
-  $lines = ['Physician Relations — week in review (' . date('M j', strtotime($weekAgo)) . ' – ' . date('M j') . ')', ''];
+  $lines = ['Clinic Impact — week in review (' . date('M j', strtotime($weekAgo)) . ' – ' . date('M j') . ')', ''];
   $lines[] = "Contacts logged this week: $newContacts";
   $lines[] = "Overdue follow-ups right now: " . array_sum($byPerson);
   foreach ($byPerson as $who => $n) $lines[] = "  • $who: $n";
@@ -140,8 +140,8 @@ function buildWeeklySummary(): array {
   $lines[] = "Referrals in progress: $active (at risk: $risk)";
   $lines[] = "Completed this week: $done · Dropped out this week: $lost";
   $lines[] = '';
-  $lines[] = "Open Physician Relations: $url";
-  return ['subject' => 'Weekly summary — Physician Relations', 'body' => implode("\n", $lines)];
+  $lines[] = "Open Clinic Impact: $url";
+  return ['subject' => 'Weekly summary — Clinic Impact', 'body' => implode("\n", $lines)];
 }
 
 /* ---------- normal run (cron or URL) ---------- */

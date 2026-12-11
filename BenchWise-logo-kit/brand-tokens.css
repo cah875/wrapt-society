@@ -1,0 +1,35 @@
+/* BenchWise Health brand tokens. Import once, then use var(--bw-…). */
+:root {
+  /* Core */
+  --bw-evergreen: #0B3D2E; /* logo line, headings, dark surfaces, primary buttons */
+  --bw-mint: #1FC98B;      /* the dot; chart highlights; not for text on white */
+  --bw-jade: #0B7F57;      /* links and accent text on white */
+
+  /* Neutrals */
+  --bw-ink: #14231D;       /* body text */
+  --bw-slate: #5B6B64;     /* secondary text */
+  --bw-mist: #E3EAE6;      /* borders, gridlines */
+  --bw-paper: #F5F8F6;     /* page background */
+  --bw-white: #FFFFFF;     /* cards, panels */
+
+  /* Type: load Fraunces (600) and Inter (400, 500, 600) from Google Fonts */
+  --bw-font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --bw-font-text: "Inter", system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+}
+
+body {
+  background: var(--bw-paper);
+  color: var(--bw-ink);
+  font-family: var(--bw-font-text);
+}
+
+h1, h2, h3 {
+  color: var(--bw-evergreen);
+  font-family: var(--bw-font-display);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+a {
+  color: var(--bw-jade);
+}
