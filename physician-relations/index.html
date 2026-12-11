@@ -4416,6 +4416,19 @@ const IMG_COLORS = { 'X-Ray': '#2a78d6', 'MRI': '#eb6834', 'CT Scan': '#1baf7a',
 const IMG_GUIDE = 'Procedure Fluoroscopy';
 function imgIsGuidance(category, procedure) { return /interv/i.test(String(category || '')) && /^\s*IR\s+(fluoro|US guide)/i.test(String(procedure || '')); }
 function imgModOn(m) { const v = ui.im.mods[m]; return v === undefined ? m !== IMG_GUIDE : v !== false; }
+/* Interventional work is filed in Meditech under the equipment that guided it: a "CT Guided Biopsy" is a CT Scan and a
+   "US Guided Thyroid FNA" is an Ultrasound. Only procedures named "IR ..." land in Interventional Radiology. So each
+   exam stays under its own modality and is also counted as an interventional procedure when its name says so.
+   Diagnostic scans that only sound procedural (angiograms, the scan after a myelogram or a biopsy) are left out. */
+const IMG_IR = 'Interventional Radiology';
+const IMG_PROC_RX = /biops|\bbx\b|\bfna\b|aspirat|\binj\b|inject|\bblk\b|\bblock\b|guid|needle|\bndl\b|drain|paracent|thoracent|kyphoplast|vertebroplast|locali[sz]|\bloc\b|stereo|\bpicc\b|portacath|ablat|emboli[sz]|nephrost|lumbar punct/i;
+const IMG_PROC_NOT = /\bpost\b|angio|venogra/i;
+function imgIsProcedure(category, procedure) { const c = String(category || ''), p = String(procedure || ''); if (imgIsGuidance(c, p)) return false; if (/interv/i.test(c)) return true; return IMG_PROC_RX.test(p) && !IMG_PROC_NOT.test(p); }
+/* Interventional procedures inside one stored line. Months uploaded before procedure names were read carry no "i",
+   so only Meditech's own Interventional Radiology category can be counted for them. */
+function imgProcN(e) { const n = imgN(e); return e.i !== undefined && e.i !== null ? Math.min(n, num(e.i)) : e.m === IMG_IR ? n : 0; }
+/* Months whose upload carried procedure names, so their interventional count is complete. */
+function imgProcMonths() { const set = new Set(); imgRecords().forEach((r) => r.series.forEach((e) => { if (e.i !== undefined && e.i !== null) set.add(e.p); })); return set; }
 /* Exams that count: cancelled orders are left out everywhere. */
 function imgN(e) { return Math.max(0, num(e.n) - num(e.c)); }
 const IMG_CRED = /^(MD|DO|PA-?C?|NP|FNP(-C|-BC)?|ARNP|APRN|CRNA|DC|DPM|DDS|DMD|PHD|OD|PT|DPT|CNM|MPAS|RN|DNP(-C)?|ANP|PMHNP|ACNP|NP-C|CNP|LPN|MSN|BSN|MBBS|FACS|FACC|FAAP|CPNP|CCC-SLP)$/i;
@@ -4461,9 +4474,9 @@ function imgPartialNote() { const meta = imgMeta(); if (!meta || !meta.asOf) ret
 function imgFilterOn(e) { const f = ui.im; return imgModOn(e.m) && f.sites[e.s] !== false; }
 /* Sums for a set of records over a set of months, honoring the modality and site chips. */
 function imgSum(recs, months) {
-  const set = new Set(months); const out = { n: 0, r: 0, c: 0, byMod: {}, bySite: {}, byMonth: {}, refs: new Set() };
-  months.forEach((m) => { out.byMonth[m] = { n: 0, r: 0, c: 0, mods: {} }; });
-  recs.forEach((rec) => rec.series.forEach((e) => { if (!set.has(e.p) || !imgFilterOn(e)) return; const n = imgN(e), r = Math.min(n, num(e.r)); out.n += n; out.r += r; out.byMod[e.m] = (out.byMod[e.m] || 0) + n; out.bySite[e.s] = (out.bySite[e.s] || 0) + n; const bm = out.byMonth[e.p]; bm.n += n; bm.r += r; bm.mods[e.m] = (bm.mods[e.m] || 0) + n; if (n) out.refs.add(rec.id); }));
+  const set = new Set(months); const out = { n: 0, r: 0, c: 0, i: 0, byMod: {}, byModI: {}, bySite: {}, byMonth: {}, refs: new Set() };
+  months.forEach((m) => { out.byMonth[m] = { n: 0, r: 0, c: 0, i: 0, mods: {} }; });
+  recs.forEach((rec) => rec.series.forEach((e) => { if (!set.has(e.p) || !imgFilterOn(e)) return; const n = imgN(e), r = Math.min(n, num(e.r)); out.n += n; out.r += r; out.byMod[e.m] = (out.byMod[e.m] || 0) + n; out.bySite[e.s] = (out.bySite[e.s] || 0) + n; const bm = out.byMonth[e.p]; bm.n += n; bm.r += r; bm.mods[e.m] = (bm.mods[e.m] || 0) + n; const i = imgProcN(e); if (i) { out.i += i; bm.i += i; out.byModI[e.m] = (out.byModI[e.m] || 0) + i; } if (n) out.refs.add(rec.id); }));
   return out;
 }
 function imgPctText(n, d) { return d ? `${Math.round((n / d) * 1000) / 10}%` : '—'; }
@@ -6631,6 +6644,7 @@ function viewImaging(recId) {
   const modsOn = allMods.filter((m) => imgModOn(m));
   const topMod = Object.entries(now.byMod).sort((a, b) => b[1] - a[1])[0];
   const weeks = Math.max(1, months.length * 4.345);
+  const procSet = imgProcMonths(), procMissing = months.filter((m) => !procSet.has(m)), procPartial = procMissing.length > 0;
   const who = rec ? imgDisplayName(rec) : 'All referring providers';
   const p = rec ? imgPhysician(rec) : null;
   const d = before ? now.n - before.n : null;
@@ -6644,10 +6658,13 @@ function viewImaging(recId) {
     { l: 'Exams per week', v: volInt(now.n / weeks), c: before ? `${volInt(before.n / Math.max(1, per.prior.length * 4.345))} before` : '' },
     rec ? { l: 'Share of all imaging', v: imgPctText(now.n, imgSum(recs, months).n), c: 'of exams in this period' } : { l: 'Referring providers', v: volInt(now.refs.size), c: 'with at least one exam' },
     { l: 'Most ordered', v: topMod ? esc(topMod[0]) : '—', c: topMod ? `${volInt(topMod[1])} exams · ${imgPctText(topMod[1], now.n)}` : '' },
+    { l: 'Interventional procedures', v: (procPartial ? 'at least ' : '') + volInt(now.i), c: procPartial ? `procedure names loaded for ${months.length - procMissing.length} of ${months.length} months` : `${imgPctText(now.i, now.n)} of exams · already in the counts above` },
   ];
   // referrer ranking for this period
-  const rank = allMods.includes(f.rank) ? f.rank : '';
-  const ranked = recs.map((r) => { const s = imgSum([r], months), b = before ? imgSum([r], per.prior) : null; const tm = Object.entries(s.byMod).sort((x, y) => y[1] - x[1])[0]; const n = rank ? (s.byMod[rank] || 0) : s.n; return { r, n, all: s.n, c: s.c, b: b ? (rank ? (b.byMod[rank] || 0) : b.n) : null, top: tm ? tm[0] : '' }; }).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
+  const rankProc = f.rank === 'proc';
+  const rank = rankProc ? 'interventional procedures' : allMods.includes(f.rank) ? f.rank : '';
+  const rankTotal = rankProc ? now.i : rank ? (now.byMod[rank] || 0) : now.n, rankColor = rankProc ? IMG_COLORS[IMG_IR] : rank ? IMG_COLORS[rank] : '#2a78d6';
+  const ranked = recs.map((r) => { const s = imgSum([r], months), b = before ? imgSum([r], per.prior) : null; const tm = Object.entries(s.byMod).sort((x, y) => y[1] - x[1])[0]; const pick = (x) => (rankProc ? x.i : rank ? (x.byMod[rank] || 0) : x.n); const n = pick(s); return { r, n, all: s.n, c: s.c, b: b ? pick(b) : null, top: tm ? tm[0] : '' }; }).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
   const shown = f.showAll ? ranked : ranked.slice(0, 25);
   const bySpec = {}; recs.forEach((r) => { const ph = imgPhysician(r); const k = ph ? (ph.specialty || 'No specialty on file') : 'Not in the physician list'; (bySpec[k] = bySpec[k] || []).push(r); });
   const total = {}; recs.forEach((r) => { total[r.id] = r.series.reduce((a, e) => a + (e.m === IMG_GUIDE ? 0 : imgN(e)), 0); });
@@ -6662,7 +6679,7 @@ function viewImaging(recId) {
       <div class="filters" style="display:flex;flex-wrap:wrap;gap:14px 22px;align-items:flex-end">
         <div class="field" style="flex:1 1 320px"><span class="field-label">Referring provider</span>${comboHTML('im-ref', comboOpts, f.id, 'Type a name or specialty, or pick from the list')}</div>
         <label class="field"><span class="field-label">Period</span><select data-change="im-period" aria-label="Period">${periods.map(([k, l]) => `<option value="${k}" ${f.period === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-        ${rec ? '' : `<label class="field"><span class="field-label">Rank providers by</span><select data-change="im-rank" aria-label="Rank providers by"><option value="">All exams</option>${allMods.map((m0) => `<option value="${esc(m0)}" ${rank === m0 ? 'selected' : ''}>${esc(m0)}</option>`).join('')}</select></label>`}
+        ${rec ? '' : `<label class="field"><span class="field-label">Rank providers by</span><select data-change="im-rank" aria-label="Rank providers by"><option value="">All exams</option>${allMods.map((m0) => `<option value="${esc(m0)}" ${rank === m0 ? 'selected' : ''}>${esc(m0)}</option>`).join('')}<option value="proc" ${rankProc ? 'selected' : ''}>Interventional procedures (any modality)</option></select></label>`}
         <div class="field"><span class="field-label">Modalities</span><div style="display:flex;gap:6px;flex-wrap:wrap">${allMods.map((m) => `<button type="button" class="chip ${imgModOn(m) ? 'on' : ''}" data-act="im-mod" data-v="${esc(m)}"><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${IMG_COLORS[m]}"></i>${esc(m)}</button>`).join('')}</div></div>
         <div class="field"><span class="field-label">Facility</span><div style="display:flex;gap:6px;flex-wrap:wrap">${allSites.map((s) => `<button type="button" class="chip ${f.sites[s] !== false ? 'on' : ''}" data-act="im-site" data-v="${esc(s)}">${esc(s)}</button>`).join('')}</div></div>
       </div>
@@ -6673,20 +6690,22 @@ function viewImaging(recId) {
       <section class="card"><div class="card-head"><h2>Exams per month</h2><span class="hint">by modality</span></div>${imgLegend(modsOn)}${imgStackSVG(months, now.byMonth, `Imaging exams per month by modality for ${who}`)}</section>
       <section class="card"><div class="card-head"><h2>${rec ? 'By modality' : `Top referring providers${rank ? ` — ${esc(rank)}` : ''}`}</h2><span class="hint">${esc(per.label)}</span></div>
         ${rec ? imgHBarSVG(modItems, '#2a78d6', `Exams by modality for ${who}`) + (siteItems.length > 1 ? `<h3 style="margin:14px 0 6px;font-size:14px;color:var(--muted)">By facility</h3>` + imgHBarSVG(siteItems, '#2a78d6', `Exams by facility for ${who}`) : '')
-          : imgHBarSVG(ranked.slice(0, 12).map((x) => ({ label: imgDisplayName(x.r), v: x.n, sub: rank ? `${x.all} exams in all` : x.top })), rank ? IMG_COLORS[rank] : '#2a78d6', `Top referring providers by ${rank || 'exams'} ordered`)}
+          : imgHBarSVG(ranked.slice(0, 12).map((x) => ({ label: imgDisplayName(x.r), v: x.n, sub: rank ? `${x.all} exams in all` : x.top })), rankColor, `Top referring providers by ${rank || 'exams'} ordered`)}
       </section>
     </div>
     ${rec ? '' : `<section class="card" style="margin-top:18px">
-      <div class="card-head"><h2>Referring providers${rank ? ` — ranked by ${esc(rank)}` : ''}</h2><span class="hint">${ranked.length} with ${rank ? esc(rank) + ' ' : ''}exams ${esc(per.label)} · click a row to see one provider</span></div>
-      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Referring provider</th><th>Physician record</th><th class="num">${rank ? esc(rank) + ' exams' : 'Exams'}</th>${before ? '<th class="num">Change</th>' : ''}${rank ? '<th class="num">All exams</th>' : ''}<th class="num">Share${rank ? ' of ' + esc(rank) : ''}</th><th>Most ordered</th></tr></thead>
-        <tbody>${shown.map((x) => { const ph = imgPhysician(x.r); const dd = x.b !== null ? x.n - x.b : null; return `<tr class="clickable" data-act="im-pick" data-id="${x.r.id}"><td><b>${esc(imgDisplayName(x.r))}</b></td><td>${ph ? `<a href="#/physician/${ph.id}">${esc(ph.specialty || 'Open')}</a>` : '<span class="muted">Not in the physician list</span>'}</td><td class="num"><b>${volInt(x.n)}</b></td>${before ? `<td class="num ${volCls(dd)}">${dd === null ? '—' : volSigned(dd)}</td>` : ''}${rank ? `<td class="num">${volInt(x.all)}</td>` : ''}<td class="num">${imgPctText(x.n, rank ? (now.byMod[rank] || 0) : now.n)}</td><td>${esc(x.top)}</td></tr>`; }).join('')}</tbody></table></div>
+      <div class="card-head"><h2>Referring providers${rank ? ` — ranked by ${esc(rank)}` : ''}</h2><span class="hint">${ranked.length} with ${rankProc ? 'interventional procedures' : (rank ? esc(rank) + ' ' : '') + 'exams'} ${esc(per.label)} · click a row to see one provider</span></div>
+      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Referring provider</th><th>Physician record</th><th class="num">${rankProc ? 'Interventional procedures' : rank ? esc(rank) + ' exams' : 'Exams'}</th>${before ? '<th class="num">Change</th>' : ''}${rank ? '<th class="num">All exams</th>' : ''}<th class="num">Share${rank ? ' of ' + esc(rank) : ''}</th><th>Most ordered</th></tr></thead>
+        <tbody>${shown.map((x) => { const ph = imgPhysician(x.r); const dd = x.b !== null ? x.n - x.b : null; return `<tr class="clickable" data-act="im-pick" data-id="${x.r.id}"><td><b>${esc(imgDisplayName(x.r))}</b></td><td>${ph ? `<a href="#/physician/${ph.id}">${esc(ph.specialty || 'Open')}</a>` : '<span class="muted">Not in the physician list</span>'}</td><td class="num"><b>${volInt(x.n)}</b></td>${before ? `<td class="num ${volCls(dd)}">${dd === null ? '—' : volSigned(dd)}</td>` : ''}${rank ? `<td class="num">${volInt(x.all)}</td>` : ''}<td class="num">${imgPctText(x.n, rankTotal)}</td><td>${esc(x.top)}</td></tr>`; }).join('')}</tbody></table></div>
       ${ranked.length > 25 ? `<p class="help" style="margin:8px 0 0"><button class="btn sm link" data-act="im-all">${f.showAll ? 'Show the top 25' : `Show all ${ranked.length}`}</button></p>` : ''}
     </section>`}
     <section class="card" style="margin-top:18px">
       <div class="card-head"><h2>By month</h2><span class="hint">${esc(who)}</span></div>
-      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Month</th>${modsOn.map((m) => `<th class="num">${esc(m)}</th>`).join('')}<th class="num">Total</th><th class="num">Resulted</th></tr></thead>
-        <tbody>${months.map((m) => { const bm = now.byMonth[m]; return `<tr><td><b>${esc(fmtMonth(m))}</b></td>${modsOn.map((mod) => `<td class="num">${bm.mods[mod] ? volInt(bm.mods[mod]) : '<span class="muted">—</span>'}</td>`).join('')}<td class="num"><b>${volInt(bm.n)}</b></td><td class="num">${volInt(bm.r)}</td></tr>`; }).join('')}
-        <tr class="total-row"><td><b>Total</b></td>${modsOn.map((mod) => `<td class="num"><b>${volInt(now.byMod[mod] || 0)}</b></td>`).join('')}<td class="num"><b>${volInt(now.n)}</b></td><td class="num"><b>${volInt(now.r)}</b></td></tr></tbody></table></div>
+      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Month</th>${modsOn.map((m) => `<th class="num">${esc(m)}</th>`).join('')}<th class="num">Total</th><th class="num">Resulted</th><th class="num" style="white-space:normal;min-width:118px;max-width:130px" title="Any modality. Already counted in the modality columns and the total">Interventional procedures</th></tr></thead>
+        <tbody>${months.map((m) => { const bm = now.byMonth[m]; return `<tr><td><b>${esc(fmtMonth(m))}</b></td>${modsOn.map((mod) => `<td class="num">${bm.mods[mod] ? volInt(bm.mods[mod]) : '<span class="muted">—</span>'}</td>`).join('')}<td class="num"><b>${volInt(bm.n)}</b></td><td class="num">${volInt(bm.r)}</td><td class="num">${procSet.has(m) ? volInt(bm.i) : `<span class="muted" title="Uploaded before procedure names were read">${volInt(bm.i)}+</span>`}</td></tr>`; }).join('')}
+        <tr class="total-row"><td><b>Total</b></td>${modsOn.map((mod) => `<td class="num"><b>${volInt(now.byMod[mod] || 0)}</b></td>`).join('')}<td class="num"><b>${volInt(now.n)}</b></td><td class="num"><b>${volInt(now.r)}</b></td><td class="num"><b>${volInt(now.i)}${procPartial ? '+' : ''}</b></td></tr></tbody></table></div>
+      ${now.i ? `<h3 style="margin:16px 0 4px;font-size:15px">Interventional procedures by the modality they are filed under</h3>${imgHBarSVG(IMG_MODS.filter((m) => now.byModI[m]).map((m) => ({ label: m, v: now.byModI[m], color: IMG_COLORS[m] })), '#2a78d6', `Interventional procedures by modality for ${who}`)}` : ''}
+      <p class="help" style="margin:10px 0 0"><b>Interventional procedures</b> are biopsies, needle aspirations, guided injections, drains, lines and ports. Meditech files each one under the equipment that guided it, so a CT guided biopsy is in the CT Scan column and an ultrasound guided injection is in Ultrasound; only procedures named "IR" (arthrogram and myelogram injections, lines and ports) sit in the Interventional Radiology column. The Interventional procedures column counts all of them together. It is not added to the total, because each one is already in its modality column.${procPartial ? ` A number with a plus sign is a month uploaded before procedure names were read (${procMissing.length} of the ${months.length} shown): only the Interventional Radiology column could be counted, so the real number is higher. Upload that month's Meditech export again to fill it in.` : ''}</p>
       <p class="help" style="margin:10px 0 0">An exam is one imaging order line in Meditech, dated by service date. Cancelled orders are left out. "Resulted" means the order is resulted or complete or its report is signed. "Procedure Fluoroscopy" is C-arm time logged during pain injections and surgery (Meditech's "IR Fluoroscopy" lines); it is not a referral to imaging, so it is switched off unless you turn it on under Modalities, and it is not counted in Interventional Radiology. Facilities: ${esc(allSites.join(', '))}. ${meta.from && meta.asOf ? `Data covers ${fmtDate(meta.from)} to ${fmtDate(meta.asOf)}.` : ''}${meta.importedAt ? ` Last uploaded ${fmtTS(meta.importedAt)} by ${esc(meta.importedBy || '')}.` : ''}</p>
     </section>`;
 }
@@ -6699,7 +6718,7 @@ function physicianImagingCardHTML(p) {
   const s = imgSum([rec], months), s3 = imgSum([rec], last3), sPrev = prevK.length === 3 ? imgSum([rec], prevK) : null;
   ui.im.mods = saved.mods; ui.im.sites = saved.sites;
   const topMod = Object.entries(s.byMod).sort((a, b) => b[1] - a[1])[0];
-  const d = sPrev ? s3.n - sPrev.n : null;
+  const d = sPrev ? s3.n - sPrev.n : null; const procM = imgProcMonths();
   const mods = IMG_MODS.filter((m) => s.byMod[m]);
   return `<section class="card">
       <div class="card-head"><h2>Imaging referrals to NWSH</h2><a href="#/reports/imaging/${encodeURIComponent(rec.id)}">Open the imaging report</a></div>
@@ -6708,6 +6727,7 @@ function physicianImagingCardHTML(p) {
         <div class="kpi"><div class="label">Last 3 months${esc(imgPartialNote())}</div><div class="value">${volInt(s3.n)}</div>${sPrev ? `<span class="small ${volCls(d)}">${volSigned(d)} (${volPctText(volPct(s3.n, sPrev.n))}) vs the 3 months before</span>` : ''}</div>
         <div class="kpi"><div class="label">Resulted</div><div class="value" style="font-size:24px">${imgPctText(s.r, s.n)}</div><span class="small muted">${volInt(s.r)} exams</span></div>
         <div class="kpi"><div class="label">Most ordered</div><div class="value" style="font-size:20px">${topMod ? esc(topMod[0]) : '—'}</div>${topMod ? `<span class="small muted">${imgPctText(topMod[1], s.n)} of exams</span>` : ''}</div>
+        ${s.i ? `<div class="kpi"><div class="label">Interventional procedures</div><div class="value" style="font-size:24px">${volInt(s.i)}${months.some((m) => !procM.has(m)) ? '+' : ''}</div><span class="small muted">any modality, in the exam count</span></div>` : ''}
       </div>
       ${imgLegend(mods)}${imgStackSVG(months, s.byMonth, `Imaging exams per month for ${physName(p)}`)}
       <p class="help" style="margin:8px 0 0">Imaging ordered by this provider and performed at NWSH facilities, from the Meditech imaging export. Open imaging referrals for modality and facility filters.</p>
@@ -6721,7 +6741,7 @@ function imgBuildFromExport(rows, fileName) {
   const statusIdx = hdr.map((h, i) => (/^status\d?$/.test(h) || h === 'orderstatus' || h === 'reportstatus' ? i : -1)).filter((i) => i >= 0);
   const iOrd = hdr.indexOf('orderstatus') >= 0 ? hdr.indexOf('orderstatus') : statusIdx[0], iRpt = hdr.indexOf('reportstatus') >= 0 ? hdr.indexOf('reportstatus') : statusIdx[1];
   if (iCat === undefined || iDate === undefined || (iRef === undefined && iAtt === undefined)) throw new Error('this does not look like the Meditech imaging export (needs CATEGORY, SVC DATE and REFERRING columns)');
-  const agg = {}, refNames = {}, today = todayISO(); let kept = 0, skipped = 0, testRows = 0, minDate = '', maxDate = '', cancelled = 0, future = 0, maxPast = '', guidance = 0; const months = new Set();
+  const agg = {}, refNames = {}, today = todayISO(); let kept = 0, skipped = 0, testRows = 0, minDate = '', maxDate = '', cancelled = 0, future = 0, maxPast = '', guidance = 0, procs = 0; const months = new Set(); const hasProc = iProc !== undefined;
   for (let r = 1; r < rows.length; r++) {
     const row = rows[r]; if (!row || row.length < 3) continue;
     const date = volCellDate(row[iDate]); if (!date) { skipped++; continue; }
@@ -6731,8 +6751,9 @@ function imgBuildFromExport(rows, fileName) {
     const os = String(iOrd !== undefined ? row[iOrd] : '').trim().toLowerCase(), rs = String(iRpt !== undefined ? row[iRpt] : '').trim().toLowerCase();
     const resulted = os === 'resulted' || os === 'complete' || os === 'completed' || rs === 'signed' ? 1 : 0, canc = os.startsWith('cancel') ? 1 : 0;
     const isGuide = iProc !== undefined && imgIsGuidance(row[iCat], row[iProc]); if (isGuide && !canc) guidance++;
+    const isProc = hasProc && !canc && imgIsProcedure(row[iCat], row[iProc]); if (isProc) procs++;
     const key = parts.key, p = date.slice(0, 7), m = isGuide ? IMG_GUIDE : imgModality(row[iCat]), s = imgSite(iSite !== undefined ? row[iSite] : '');
-    const k = `${key}\u0001${p}\u0001${m}\u0001${s}`; const a = agg[k] = agg[k] || [0, 0, 0]; a[0]++; a[1] += resulted; a[2] += canc;
+    const k = `${key}\u0001${p}\u0001${m}\u0001${s}`; const a = agg[k] = agg[k] || [0, 0, 0, 0]; a[0]++; a[1] += resulted; a[2] += canc; if (isProc) a[3]++;
     const sp = refNames[key] = refNames[key] || {}; sp[parts.display] = (sp[parts.display] || 0) + 1; months.add(p); kept++; cancelled += canc; if (!minDate || date < minDate) minDate = date; if (date > maxDate) maxDate = date; if (date > today) future++; else if (date > maxPast) maxPast = date;
   }
   // one record per person, across spellings: names with the same last name are clustered when their first names
@@ -6751,16 +6772,17 @@ function imgBuildFromExport(rows, fileName) {
   const spellings = {}; Object.entries(refNames).forEach(([key, sp]) => { const c = cluster[key] || key; const t = spellings[c] = spellings[c] || {}; Object.entries(sp).forEach(([d, n]) => { t[d] = (t[d] || 0) + n; }); });
   const bestName = (sp) => { const e = Object.entries(sp).sort((x, y) => y[1] - x[1]); const total = e.reduce((a, x) => a + x[1], 0); const good = e.filter((x) => x[1] >= total * 0.2); const withCred = good.find((x) => x[0].includes(',')); return (withCred || e[0])[0]; };
   const recs = {};
-  Object.entries(agg).forEach(([k, v]) => { const [key0, p, m, s] = k.split('\u0001'); const key = cluster[key0] || key0; const rec = recs[key] = recs[key] || { referrer: bestName(spellings[key]), series: [] }; const hit = rec.series.find((e) => e.p === p && e.m === m && e.s === s); if (hit) { hit.n += v[0]; hit.r += v[1]; hit.c += v[2]; } else rec.series.push({ p, m, s, n: v[0], r: v[1], c: v[2] }); });
+  Object.entries(agg).forEach(([k, v]) => { const [key0, p, m, s] = k.split('\u0001'); const key = cluster[key0] || key0; const rec = recs[key] = recs[key] || { referrer: bestName(spellings[key]), series: [] }; const hit = rec.series.find((e) => e.p === p && e.m === m && e.s === s); if (hit) { hit.n += v[0]; hit.r += v[1]; hit.c += v[2]; if (hasProc) hit.i += v[3]; } else rec.series.push(hasProc ? { p, m, s, n: v[0], r: v[1], c: v[2], i: v[3] } : { p, m, s, n: v[0], r: v[1], c: v[2] }); });
   Object.values(recs).forEach((rec) => rec.series.sort((a, b) => a.p.localeCompare(b.p) || a.m.localeCompare(b.m)));
   // the as-of date never runs past today: exams booked for a future date are kept but sit outside the analysis window
-  return { records: Object.values(recs), months: [...months].sort(), from: minDate, asOf: maxPast || maxDate, future, kept, skipped, testRows, cancelled, guidance, total: rows.length - 1, source: `${fileName} (uploaded ${todayISO()})` };
+  return { records: Object.values(recs), months: [...months].sort(), from: minDate, asOf: maxPast || maxDate, future, kept, skipped, testRows, cancelled, guidance, procs: hasProc ? procs : null, total: rows.length - 1, source: `${fileName} (uploaded ${todayISO()})` };
 }
 function imgParseJSON(text) {
   const d = JSON.parse(text); const recs = Array.isArray(d) ? d : d.records; if (!Array.isArray(recs)) throw new Error('this is not an imaging referrals data file');
-  const records = recs.filter((r) => r && r.referrer && Array.isArray(r.series)).map((r) => ({ referrer: String(r.referrer), series: r.series.filter((e) => e && typeof e.p === 'string').map((e) => ({ p: e.p.slice(0, 7), m: imgModality(e.m), s: imgSite(e.s), n: num(e.n), r: num(e.r), c: num(e.c) })) }));
+  const records = recs.filter((r) => r && r.referrer && Array.isArray(r.series)).map((r) => ({ referrer: String(r.referrer), series: r.series.filter((e) => e && typeof e.p === 'string').map((e) => ({ p: e.p.slice(0, 7), m: imgModality(e.m), s: imgSite(e.s), n: num(e.n), r: num(e.r), c: num(e.c), ...(e.i !== undefined && e.i !== null ? { i: num(e.i) } : {}) })) }));
   const months = [...new Set(records.flatMap((r) => r.series.map((e) => e.p)))].sort(); const meta = d.meta || {};
-  return { records, months, from: meta.from || '', asOf: meta.asOf || '', sources: meta.sources || null, kept: records.reduce((a, r) => a + r.series.reduce((x, e) => x + e.n, 0), 0), cancelled: records.reduce((a, r) => a + r.series.reduce((x, e) => x + e.c, 0), 0), skipped: 0, testRows: 0, total: null, source: `imaging data file (uploaded ${todayISO()})` };
+  const hasI = records.some((r) => r.series.some((e) => e.i !== undefined));
+  return { records, months, from: meta.from || '', asOf: meta.asOf || '', sources: meta.sources || null, kept: records.reduce((a, r) => a + r.series.reduce((x, e) => x + e.n, 0), 0), cancelled: records.reduce((a, r) => a + r.series.reduce((x, e) => x + e.c, 0), 0), skipped: 0, testRows: 0, procs: hasI ? records.reduce((a, r) => a + r.series.reduce((x, e) => x + imgProcN(e), 0), 0) : null, total: null, source: `imaging data file (uploaded ${todayISO()})` };
 }
 function imgSlug(name) { return 'img_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 56); }
 async function importImaging(file) {
@@ -6786,6 +6808,7 @@ async function importImaging(file) {
       <li><span>Referring providers not seen before</span><b>${newNames}</b></li>
       <li><span>Cancelled orders (left out of every count)</span><b>${volInt(parsed.cancelled)}</b></li>
       ${parsed.guidance ? `<li><span>Fluoroscopy during pain injections and surgery (kept apart from Interventional Radiology, off by default)</span><b>${volInt(parsed.guidance)}</b></li>` : ''}
+      ${parsed.procs !== null && parsed.procs !== undefined ? `<li><span>Interventional procedures (biopsies, guided injections, drains, lines; each still counts under its own modality)</span><b>${volInt(parsed.procs)}</b></li>` : `<li><span class="muted">Interventional procedures</span><span class="muted">not in this file (no procedure names), so only Meditech's Interventional Radiology category is counted</span></li>`}
       ${parsed.future ? `<li><span class="muted">Exams booked for a future date (kept, shown once their month arrives)</span><span class="muted">${volInt(parsed.future)}</span></li>` : ''}
       ${parsed.testRows ? `<li><span class="muted">Test and placeholder providers skipped</span><span class="muted">${volInt(parsed.testRows)}</span></li>` : ''}
       ${parsed.skipped ? `<li><span class="muted">Rows skipped (no date or no provider)</span><span class="muted">${volInt(parsed.skipped)}</span></li>` : ''}

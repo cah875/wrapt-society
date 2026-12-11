@@ -166,6 +166,18 @@ and surgery under Interventional Radiology ("IR Fluoroscopy <1hr / >1hr"); Clini
 "Procedure Fluoroscopy" group, switched off unless turned on, so Interventional Radiology shows real IR referrals
 (arthrograms, myelograms, lines and ports). Re-upload the imaging export once for this to apply to stored months.
 
+**Interventional procedures** are counted across every modality. Meditech files interventional work under the
+equipment that guided it (a "CT Guided Biopsy" is a CT Scan, a "US Guided Thyroid FNA" is an Ultrasound), so its
+Interventional Radiology category holds only the procedures named "IR". On upload, Clinic Impact reads the PROCEDURE
+column and marks biopsies, needle aspirations, guided injections and nerve blocks, drains, paracentesis, kyphoplasty,
+localizations, lines and ports as interventional (the rule is `IMG_PROC_RX` in `index.html`; angiograms and the scan
+after a myelogram or biopsy are left out). Each exam still counts once, under its own modality; the report adds an
+"Interventional procedures" tile, a column in By month that is not added to the total, a breakdown by modality, and
+"Interventional procedures (any modality)" under Rank providers by. Only the count per provider, month, modality and
+facility is stored (the `i` field), never procedure or patient detail. Months uploaded before this version show
+their number with a plus sign, because only the Interventional Radiology category can be counted for them; upload
+that month's export again to fill it in.
+
 **Searchable pickers** — the surgeon and referring-provider boxes on the reports filter as you type; arrow keys
 and Enter pick, the × clears. The surgical volume report can be scoped to a whole specialty ("All Orthopedics")
 and broken out by service line (operating rooms, surgery center, pain and procedure rooms, endoscopy,
