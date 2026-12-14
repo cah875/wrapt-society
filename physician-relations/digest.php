@@ -55,6 +55,8 @@ function refLastDate(array $r): string {
 function refRisk(array $r): string {
   if (($r['status'] ?? 'active') !== 'active' || empty($r['legs'])) return '';
   $l = end($r['legs']); $today = date('Y-m-d');
+  // sent outside NWSH: nobody here can follow up, so it is never flagged (the same rule as legIsOutside in index.html)
+  if (isset($l['meditech']) && is_array($l['meditech']) ? (($l['meditech']['destination'] ?? '') === 'Outside') : (bool)preg_match('/^outside\b/i', (string)($l['to']['label'] ?? ''))) return '';
   if (!empty($l['scheduledDate']) && empty($l['completedDate']) && dDays($l['scheduledDate'], $today) > 2) return 'appointment on ' . dFmt($l['scheduledDate']) . ' was never marked as seen';
   if (empty($l['resultedDate'])) { $w = dDays(refLastDate($r), $today); if ($w >= digestData()['riskDays']) return "no movement for $w days"; }
   return '';

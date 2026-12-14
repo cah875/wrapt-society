@@ -1298,12 +1298,18 @@ function refsByPhysician() {
 /* A Meditech line whose only news is "No Auth Needed" / "Approved" with no order status is an authorization
    record for a booked case, not a referral waiting on somebody; it is not flagged until its date passes. */
 function legIsAuthOnly(l) { return !!(l.meditech && !l.meditech.orderStatus && /^(no auth needed|approved)$/i.test(l.meditech.authStatus || '') && legStage(l) === 'sent'); }
+/* A referral sent outside NWSH cannot be chased from here: there is nobody on this team's side to call, and Meditech
+   rarely hears back. It stays in progress, tagged "Outside NWSH", and is never flagged at risk. A Meditech line says
+   Inside or Outside in its Destination column; a step added by hand counts when it is sent to "Outside provider". */
+function legIsOutside(l) { return !!l && (l.meditech ? l.meditech.destination === 'Outside' : /^outside\b/i.test(String((l.to && l.to.label) || ''))); }
+function refIsOutside(r) { return legIsOutside(currentLeg(r)); }
 function refRiskReason(r) {
   const c = refCalc(r); if (c.risk === undefined) c.risk = refRiskReasonCalc(r); return c.risk;
 }
 function refRiskReasonCalc(r) {
   if (r.status !== 'active') return '';
   const l = currentLeg(r); if (!l) return '';
+  if (legIsOutside(l)) return '';
   if (l.scheduledDate && !l.completedDate && daysBetween(l.scheduledDate, todayISO()) > 2) return `Appointment ${fmtDate(l.scheduledDate)} passed, not marked as seen`;
   if (legIsAuthOnly(l)) return '';
   const w = refWaiting(r);
@@ -1314,7 +1320,7 @@ function refStatus(r) { const c = refCalc(r); if (c.status === undefined) c.stat
 function refBadge(r) {
   const s = refStatus(r);
   return s === 'lost' ? '<span class="badge b-over">Dropped out</span>' : s === 'complete' ? '<span class="badge b-done">Complete</span>'
-    : s === 'risk' ? `<span class="badge b-soon">At risk · ${refWaiting(r)} days</span>` : '<span class="badge b-c">In progress</span>';
+    : s === 'risk' ? `<span class="badge b-soon">At risk · ${refWaiting(r)} days</span>` : '<span class="badge b-c">In progress</span>' + (refIsOutside(r) ? ' <span class="tag" title="Sent outside NWSH. It is not flagged at risk, because there is no way to follow up on it from here.">Outside NWSH</span>' : '');
 }
 function legStatusText(l) {
   switch (legStage(l)) {
@@ -2628,7 +2634,7 @@ function refListRows(opts = {}) {
     if (f.cat && refCategory(r) !== f.cat) return false;
     if (f.pri) { const p = refPriority(r); if (f.pri === 'any' ? !p : f.pri === 'routine' ? !!p : p !== f.pri) return false; }
     if (f.payer && (r.payer || '') !== f.payer) return false;
-    if (f.inout) { const m = refMed(r); if (((m && m.destination) || 'Not stated') !== f.inout) return false; }
+    if (f.inout) { const m = refMed(r); if (((m && m.destination) || (refIsOutside(r) ? 'Outside' : 'Not stated')) !== f.inout) return false; }
     if (f.mstat) { const m = refMed(r); if (f.mstat === '__manual' ? !!m : (!m || (m.authStatus || '') !== f.mstat)) return false; }
     if (f.owner && (f.owner === '__none' ? !!r.owner : r.owner !== f.owner)) return false;
     if (f.source && (r.source || 'manual') !== f.source) return false;
@@ -2974,7 +2980,7 @@ function refGroupKey(r, g) {
     case 'sender': return l.from ? l.from.label : '—';
     case 'payer': return r.payer || 'Not stated';
     case 'mstat': return m ? (m.authStatus || '—') : 'Entered by hand';
-    case 'inout': return (m && m.destination) || 'Not stated';
+    case 'inout': return (m && m.destination) || (refIsOutside(r) ? 'Outside' : 'Not stated');
     case 'owner': return r.owner || 'Nobody';
     case 'month': return refFirstDate(r).slice(0, 7);
     case 'pri': return refPriority(r) || 'Routine';
@@ -3389,7 +3395,7 @@ function viewReferral(r) {
         <div class="avatar" aria-hidden="true">${esc((r.initials || r.mrn || '?').slice(0, 2).toUpperCase())}</div>
         <div class="info">
           <h1><a href="#/patient/${encodeURIComponent(r.mrn)}" title="Every referral for this patient">Patient ${esc(r.mrn)}</a>${r.initials ? ` <span class="muted" style="font-weight:400">(${esc(r.initials)})</span>` : ''}</h1>
-          <div class="sub">Started ${fmtDate(refFirstDate(r))} · ${refDays(r)} days ${active ? 'so far' : 'total'} · ${r.legs.length} step${r.legs.length === 1 ? '' : 's'} · watched by <b>${esc(r.owner || 'everyone')}</b>${r.payer ? ` · ${esc(r.payer)}` : ''}${r.source === 'meditech' ? ' · from the Meditech worklist' : ''}${(() => { const o = db.referrals.filter((x) => x !== r && String(x.mrn).toLowerCase() === String(r.mrn).toLowerCase()).length; return o ? ` · <a href="#/patient/${encodeURIComponent(r.mrn)}">${o} other referral${o === 1 ? '' : 's'} for this patient</a>` : ''; })()}</div>
+          <div class="sub">Started ${fmtDate(refFirstDate(r))} · ${refDays(r)} days ${active ? 'so far' : 'total'} · ${r.legs.length} step${r.legs.length === 1 ? '' : 's'} · watched by <b>${esc(r.owner || 'everyone')}</b>${r.payer ? ` · ${esc(r.payer)}` : ''}${r.source === 'meditech' ? ' · from the Meditech worklist' : ''}${active && refIsOutside(r) ? ' · <b>sent outside NWSH</b>, so it is not flagged at risk' : ''}${(() => { const o = db.referrals.filter((x) => x !== r && String(x.mrn).toLowerCase() === String(r.mrn).toLowerCase()).length; return o ? ` · <a href="#/patient/${encodeURIComponent(r.mrn)}">${o} other referral${o === 1 ? '' : 's'} for this patient</a>` : ''; })()}</div>
         </div>
         <div>${refBadge(r)}</div>
         <div class="actions no-print" style="display:flex;gap:10px;flex-wrap:wrap">
@@ -3524,6 +3530,7 @@ function viewSettings() {
     ${secPane('set', setDefs, 'alerts', `<section class="card">
         <h2>Referral alerts</h2>
         <label class="field" style="max-width:320px"><span class="field-label">Flag a referral as "at risk" after this many days with no movement</span><input type="number" min="1" max="365" value="${esc(db.settings.riskDays)}" data-change="risk-days"></label>
+        <p class="help" style="max-width:560px;margin:6px 0 0">Referrals sent outside NWSH are never flagged, because there is no way to follow up on them from here. They stay in progress with an "Outside NWSH" tag; to see them, filter Referrals by Destination.</p>
         ${isAdmin() ? `<h3 style="margin:22px 0 6px">Sign-out timer</h3>
         <label class="field" style="max-width:320px"><span class="field-label">Sign people out after this many minutes without activity</span><input type="number" min="15" max="1440" step="15" value="${esc(db.settings.idleMinutes)}" data-change="idle-minutes"></label>
         <p class="help">${db.settings.idleMinutes >= 60 ? `${Math.round(db.settings.idleMinutes / 60 * 10) / 10} hour${db.settings.idleMinutes === 60 ? '' : 's'}` : `${db.settings.idleMinutes} minutes`} of no mouse, keyboard or touch. Applies to everyone. Shared or public computers call for a shorter time.</p>` : ''}
@@ -7410,7 +7417,7 @@ const TIPS = [
   [/^average charge per case/i, 'Average charge per case', 'Gross charges ÷ cases for the weeks shown.'],
   [/^imaging exams/i, 'Imaging exams', 'One imaging order line in Meditech, dated by service date. Cancelled orders are left out.'],
   [/^orders in/i, 'Orders in the imaging report', 'Imaging orders under this provider in the imaging export. It covers a longer span than the charges, so it is larger than the exams billed.'],
-  [/^referrals in progress/i, 'Referrals in progress', 'Referrals that are not yet completed or dropped. "At risk" means one has waited longer than the limits set in Settings, Alerts.'],
+  [/^referrals in progress/i, 'Referrals in progress', 'Referrals that are not yet completed or dropped. "At risk" means one has waited longer than the limits set in Settings, Alerts. Referrals sent outside NWSH are never counted as at risk.'],
   [/^(referring to nwsh)/i, 'Referring to NWSH', 'Physicians in the list with encounters at NWSH this year, from the surgeon scorecard.'],
   [/^(overdue follow-ups)/i, 'Overdue follow-ups', 'Logged contacts whose follow-up date has passed and that are not marked done.'],
   [/^share$/i, 'Share', 'This row as a percentage of the table\'s total.'],

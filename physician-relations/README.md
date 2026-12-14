@@ -50,6 +50,10 @@ follow-up date. Follow-ups roll into a queue (overdue / due this week / just min
 - A referral is flagged **At risk** when nothing has moved for N days (Settings, default 14) or an appointment
   date passes without being marked as seen. At-risk referrals appear on the Home page and as a red count on
   the Referrals tab.
+- A referral sent **outside NWSH** is never flagged At risk, because nobody here can follow up on it. It stays in
+  progress with an "Outside NWSH" tag, and it is left out of the At risk tab, the Home and physician counts and the
+  morning email. "Outside" comes from the Destination column of the Meditech worklist, or from a step entered by
+  hand that is sent to "Outside provider". If a later step brings the patient back to NWSH, the normal rule applies.
 - "Patient didn't follow through" records a drop-out with a reason; "Close — care complete" ends a journey.
 - Reports: in progress / at risk / completed / dropped out, average days until seen and until results, and a
   by-destination table (who receives referrals and how fast they move). Spreadsheet download of every step.
