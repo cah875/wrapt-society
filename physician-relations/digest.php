@@ -29,7 +29,22 @@ date_default_timezone_set($CFG['timezone'] ?? 'America/Los_Angeles');
 function digestData(): array {
   static $d = null;
   if ($d === null) {
-    $st = store(); $all = []; foreach (['settings', 'clinics', 'physicians', 'contacts', 'referrals', 'tasks', 'users'] as $c) $all[$c] = $st->collection($c);
+    $st = store(); $all = []; foreach (['settings', 'clinics', 'physicians', 'contacts', 'tasks', 'users'] as $c) $all[$c] = $st->collection($c);
+    /* Referrals can run to tens of thousands. Only what the email reads is kept: for an open referral its last step's
+       parties, dates and Meditech status; for one closed in the last 8 days just that it closed; older closed ones nothing. */
+    $cut = date('Y-m-d', strtotime('-8 days'));
+    $all['referrals'] = $st->collection('referrals', function (array $r) use ($cut) {
+      $status = $r['status'] ?? 'active';
+      if ($status !== 'active') return substr((string)($r['closedAt'] ?? ''), 0, 10) >= $cut ? ['id' => $r['id'] ?? '', 'status' => $status, 'closedAt' => $r['closedAt'], 'legs' => []] : null;
+      $legs = $r['legs'] ?? []; $l = $legs ? end($legs) : null; $keep = [];
+      if (is_array($l)) {
+        $k = ['from' => ['label' => $l['from']['label'] ?? '?'], 'to' => ['label' => $l['to']['label'] ?? '?']];
+        foreach (['service', 'sentDate', 'scheduledDate', 'completedDate', 'resultedDate', 'lostDate', 'lost'] as $f) if (isset($l[$f])) $k[$f] = $l[$f];
+        if (isset($l['meditech']) && is_array($l['meditech'])) $k['meditech'] = ['destination' => $l['meditech']['destination'] ?? '', 'authStatus' => $l['meditech']['authStatus'] ?? '', 'destUnknown' => !empty($l['meditech']['destUnknown'])];
+        $keep[] = $k;
+      }
+      return ['id' => $r['id'] ?? '', 'status' => 'active', 'owner' => $r['owner'] ?? '', 'createdAt' => $r['createdAt'] ?? '', 'legs' => $keep];
+    });
     $settings = []; foreach ($all['settings'] as $s) if (($s['id'] ?? '') === 'main') $settings = $s;
     $d = ['clinics' => $all['clinics'] ?? [], 'physicians' => $all['physicians'], 'contacts' => $all['contacts'], 'referrals' => $all['referrals'], 'tasks' => $all['tasks'] ?? [], 'users' => $all['users'], 'settings' => $settings, 'riskDays' => max(1, (int)($settings['riskDays'] ?? 14))];
   }
@@ -58,6 +73,7 @@ function refRisk(array $r): string {
   // sent outside NWSH: nobody here can follow up, so it is never flagged (the same rule as legIsOutside in index.html)
   $m = isset($l['meditech']) && is_array($l['meditech']) ? $l['meditech'] : null;
   if ($m ? (($m['destination'] ?? '') === 'Outside' || preg_match('/^referral outside/i', (string)($m['authStatus'] ?? ''))) : (bool)preg_match('/^outside\b/i', (string)($l['to']['label'] ?? ''))) return '';
+  if ($m && !empty($m['destUnknown']) && ($m['destination'] ?? '') === '') return '';   // the report gave no destination: not flagged (refRiskReasonCalc in index.html)
   // Meditech shows it as scheduled: the receiving department has booked the patient (legMtScheduled in index.html)
   if ($m && empty($l['lost']) && empty($l['completedDate']) && empty($l['resultedDate']) && preg_match('/^scheduled/i', (string)($m['authStatus'] ?? ''))) return '';
   if (!empty($l['scheduledDate']) && empty($l['completedDate']) && dDays($l['scheduledDate'], $today) > 2) return 'appointment on ' . dFmt($l['scheduledDate']) . ' was never marked as seen';
@@ -109,7 +125,9 @@ function buildDigestFor(array $user, bool $isTest = false): ?array {
     $lines[] = 'NEEDS ATTENTION TODAY';
     foreach ($tOver as $o) $lines[] = 'Overdue task ' . $o[1];
     foreach ($overdue as $o) $lines[] = 'Overdue follow-up ' . $o[1];
-    foreach ($risk as $x) $lines[] = 'Referral at risk ' . $x;
+    /* the email names the first 40; a long list belongs on the At risk tab, where it can be sorted and filtered */
+    foreach (array_slice($risk, 0, 40) as $x) $lines[] = 'Referral at risk ' . $x;
+    if (count($risk) > 40) $lines[] = '…and ' . (count($risk) - 40) . " more referrals at risk. See them all: $url/#/referrals";
     $lines[] = '';
   }
   if ($soon || $tSoon) { $lines[] = 'DUE THIS WEEK'; foreach ($tSoon as $s) $lines[] = 'Task ' . $s[1]; foreach ($soon as $s) $lines[] = 'Follow-up ' . $s[1]; $lines[] = ''; }

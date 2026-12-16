@@ -81,6 +81,27 @@ follow-up date. Follow-ups roll into a queue (overdue / due this week / just min
   rarely to be sure of is saved as "Other referral". Records saved by earlier versions are corrected on load. The same button
   also accepts a `.json` worklist file prepared outside the app. Do not upload worklist files to the web
   folder — they go through the browser only.
+- **The Meditech Excel report (ARMAuthData)**: the same *Import from Meditech* button takes the Excel report that
+  lists every authorization and referral tracking line for a date range (sheet `ARMAuthData`, one line per
+  Tracking Num). One file refreshes every month it covers, so months never need running one at a time.
+  - Referral lines go to the tracker by MRN and initials: referrals out of the clinics (`AMB.*`, `OTREF`, `OUT`,
+    `NWPULMREF`) and referrals in to them (`AMB.*IN`, tagged "Incoming"). A line is matched by its tracking
+    number; a referral first read from the printed worklist has none, so it is paired with the report line for
+    the same patient and order whose date is closest and keeps what only the worklist knew (order status,
+    destination, needed-by date).
+  - The report has no Order Status or Destination column. Inside or outside is worked out from the referred-to
+    location (`NC.`/`NH.` codes are NWSH). Where the location is blank the referral shows "Destination not
+    stated" and is not flagged At risk. If those two columns are added to the report they are used.
+  - Status and type codes are turned into the words the worklist uses (`SCHEDREF` → "Scheduled Referral"), and
+    provider codes (`JAMJES`) into names from the workbook's Provider List sheet (its Expanse, Last Name and
+    First Name columns only), the Ordering Prov Name column, or a physician record whose name fits the code.
+    The codes learned are kept in settings (`mtCodes`).
+  - Every line, including imaging, surgery, pain, procedure requests and sleep studies, is also counted by month,
+    type, provider, payer and status for **Reports → Authorizations** (collection `auths`, counts only).
+  - The workbook is read in the browser and never uploaded. Patient names become initials; account numbers,
+    policy numbers, diagnoses and CPT columns are not read.
+- With tens of thousands of referrals the page load is sent compressed (`api.php`), and the morning email reads
+  only open referrals and the last week's closures, and names at most 40 at-risk referrals with a link to the rest.
 
 **Reports → Surgical volume** — procedure cases and gross charges by surgeon, by week and by month, for every year loaded.
 Pick a surgeon (or all surgeons), switch between case volume and gross charges, smooth the weekly line with a

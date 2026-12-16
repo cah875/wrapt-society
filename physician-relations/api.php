@@ -319,6 +319,8 @@ try {
       session_write_close();   // a long download must not hold up this person's other requests
       header('Content-Type: application/json; charset=utf-8');
       header('Cache-Control: no-store');
+      /* The data is text that shrinks to about a tenth when compressed; it is compressed in small pieces as it is sent. */
+      if (extension_loaded('zlib') && !ini_get('zlib.output_compression') && stripos((string)($_SERVER['HTTP_ACCEPT_ENCODING'] ?? ''), 'gzip') !== false) ob_start('ob_gzhandler', 262144);
       /* Sent record by record as stored, so memory and time stay small however many reports are loaded.
          "users" is left out: password hashes never leave the server. */
       $people = json_encode(array_values(array_map(fn($x) => $x['name'], allUsers())), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);   // names only, so a task can go to anyone with a login

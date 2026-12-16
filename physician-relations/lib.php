@@ -6,14 +6,14 @@
 declare(strict_types=1);
 
 const APP_ID = 'nwsh-physician-relations';
-const COLLECTIONS = ['clinics', 'physicians', 'contacts', 'referrals', 'tasks', 'volumes', 'imaging', 'financials', 'charges', 'settings', 'users'];
+const COLLECTIONS = ['clinics', 'physicians', 'contacts', 'referrals', 'tasks', 'volumes', 'imaging', 'financials', 'charges', 'auths', 'settings', 'users'];
 
 /* ---------- storage: SQLite, with a plain JSON file as fallback ---------- */
 interface Store {
   public function version(): int;
   public function all(): array;
   /** The records of one collection. Routine requests use this, never all(), so their cost does not grow with the reports loaded. */
-  public function collection(string $collection): array;
+  public function collection(string $collection, ?callable $map = null): array;
   /** Echoes `"collection":[...],...` for every collection not in $skip, straight from storage, and returns the version it belongs to. */
   public function streamAll(array $skip = []): int;
   public function get(string $collection, string $id): ?array;
@@ -38,9 +38,11 @@ class SqliteStore implements Store {
     foreach ($this->pdo->query('SELECT collection, json FROM records') as $r) $out[$r['collection']][] = json_decode($r['json'], true);
     return $out;
   }
-  public function collection(string $collection): array {
+  /* $map, when given, sees each record as it is read and returns what to keep of it (null drops it), so a large
+     collection never has to sit in memory whole. */
+  public function collection(string $collection, ?callable $map = null): array {
     $st = $this->pdo->prepare('SELECT json FROM records WHERE collection = ?'); $st->execute([$collection]);
-    $out = []; while (($j = $st->fetchColumn()) !== false) $out[] = json_decode($j, true);
+    $out = []; while (($j = $st->fetchColumn()) !== false) { $r = json_decode($j, true); if ($map) { if (!is_array($r)) continue; $r = $map($r); if ($r === null) continue; } $out[] = $r; }
     return $out;
   }
   /* Records are stored as JSON text, so they are sent as they are: no decoding, no re-encoding, a few MB of memory at most. */
@@ -111,7 +113,7 @@ class JsonStore implements Store {
     foreach ($this->d['records'] as $key => $row) { [$coll] = explode('/', $key, 2); $out[$coll][] = $row; }
     return $out;
   }
-  public function collection(string $collection): array { return $this->all()[$collection] ?? []; }
+  public function collection(string $collection, ?callable $map = null): array { $rows = $this->all()[$collection] ?? []; if (!$map) return $rows; $out = []; foreach ($rows as $r) { if (!is_array($r)) continue; $r = $map($r); if ($r !== null) $out[] = $r; } return $out; }
   public function streamAll(array $skip = []): int {
     $first = true;
     foreach ($this->all() as $c => $rows) { if (in_array($c, $skip, true)) continue; echo ($first ? '' : ','), json_encode($c), ':', json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); $first = false; }

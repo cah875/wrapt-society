@@ -574,7 +574,7 @@
 <div id="modal-root"></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <input type="file" id="import-input" accept="application/json,.json" hidden>
-<input type="file" id="meditech-input" accept=".pdf,.json,.txt,application/pdf,application/json,text/plain" hidden>
+<input type="file" id="meditech-input" accept=".pdf,.json,.txt,.xlsx,.xlsm,.xls,application/pdf,application/json,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
 <input type="file" id="csv-input" accept=".csv,text/csv" hidden>
 <input type="file" id="imaging-input" accept=".txt,.csv,.json,.xlsx,.xls,text/plain,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
 <input type="file" id="fin-input" accept=".xlsm,.xlsx,.json,application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/json" hidden>
@@ -858,6 +858,7 @@ function emptyDB() {
     imaging: [],
     financials: [],
     charges: [],
+    auths: [],
     meta: { createdAt: nowISO(), updatedAt: nowISO() },
   };
 }
@@ -875,6 +876,7 @@ function normalizeDB(d) {
   d.imaging = d.imaging || [];
   d.financials = d.financials || [];
   d.charges = d.charges || [];
+  d.auths = d.auths || [];
   d.clinics = d.clinics || [];
   d.meta = d.meta || base.meta;
   return d;
@@ -894,7 +896,7 @@ function dbFromServer(res) {
   const settingsRow = (d.settings || []).find((s) => s.id === 'main') || {};
   const out = normalizeDB({
     settings: Object.assign({ team: (res.defaults && res.defaults.team) || [] }, settingsRow),
-    clinics: d.clinics || [], physicians: d.physicians || [], contacts: d.contacts || [], referrals: d.referrals || [], tasks: d.tasks || [], volumes: d.volumes || [], imaging: d.imaging || [], financials: d.financials || [], charges: d.charges || [],
+    clinics: d.clinics || [], physicians: d.physicians || [], contacts: d.contacts || [], referrals: d.referrals || [], tasks: d.tasks || [], volumes: d.volumes || [], imaging: d.imaging || [], financials: d.financials || [], charges: d.charges || [], auths: d.auths || [],
     meta: { updatedAt: settingsRow.updatedAt || nowISO() },
   });
   delete out.settings.id;
@@ -904,7 +906,7 @@ function dbFromServer(res) {
 }
 function takeSnapshot(d) {
   const s = {};
-  ['clinics', 'physicians', 'contacts', 'referrals', 'tasks', 'volumes', 'imaging', 'financials', 'charges'].forEach((c) => (d[c] || []).forEach((r) => { s[c + '/' + r.id] = JSON.stringify(r); }));
+  ['clinics', 'physicians', 'contacts', 'referrals', 'tasks', 'volumes', 'imaging', 'financials', 'charges', 'auths'].forEach((c) => (d[c] || []).forEach((r) => { s[c + '/' + r.id] = JSON.stringify(r); }));
   s['settings/main'] = JSON.stringify({ id: 'main', ...d.settings });
   return s;
 }
@@ -935,8 +937,8 @@ async function pushOps() {
         clearTimeout(pushRetry); pushRetry = refused ? null : setTimeout(pushOps, Math.min(300000, 15000 * 2 ** Math.min(pushFails, 5)));
         setSaveState(refused ? 'refused' : 'error');
         if (pushFails++) break;
-        const newCols = batch.some((o) => o.collection === 'financials' || o.collection === 'charges');
-        toast(newCols && /bad request/i.test(e.message || '') ? 'The server could not store clinic financials or provider billing. Upload lib.php and api.php from the latest site zip to the web folder, then try again.' : refused ? 'The server refused this change: ' + e.message + ' It is kept in this tab but will not be sent again by itself. Tell the administrator.' : 'Could not save to the server: ' + e.message + ' — your change is kept and will be retried.', 'err');
+        const newCols = batch.some((o) => o.collection === 'financials' || o.collection === 'charges' || o.collection === 'auths');
+        toast(newCols && /bad request/i.test(e.message || '') ? 'The server could not store clinic financials, provider billing or the authorization counts. Upload lib.php and api.php from the latest site zip to the web folder, then try again.' : refused ? 'The server refused this change: ' + e.message + ' It is kept in this tab but will not be sent again by itself. Tell the administrator.' : 'Could not save to the server: ' + e.message + ' — your change is kept and will be retried.', 'err');
         break;
       }
     }
@@ -1397,6 +1399,7 @@ function refRiskReasonCalc(r) {
   if (r.status !== 'active') return '';
   const l = currentLeg(r); if (!l) return '';
   if (legIsOutside(l)) return '';
+  if (l.meditech && l.meditech.destUnknown && !l.meditech.destination) return '';   // the Meditech report gave no destination and no location: nothing says it is ours to chase
   if (legMtScheduled(l)) return '';   // booked by the receiving department; closePresumedSeen() closes it later
   if (l.scheduledDate && !l.completedDate && daysBetween(l.scheduledDate, todayISO()) > 2) return `Appointment ${fmtDate(l.scheduledDate)} passed, not marked as seen`;
   if (legIsAuthOnly(l)) return '';
@@ -1405,7 +1408,8 @@ function refRiskReasonCalc(r) {
   return '';
 }
 function refStatus(r) { const c = refCalc(r); if (c.status === undefined) c.status = r.status === 'lost' ? 'lost' : r.status === 'complete' ? 'complete' : refRiskReason(r) ? 'risk' : 'active'; return c.status; }
-function refBadge(r) {
+function refBadge(r) { const m = refMed(r); return refBadgeCore(r) + (m && m.direction === 'in' ? ' <span class="tag" title="A referral in to an NWSH clinic from another provider.">Incoming</span>' : '') + (m && m.destUnknown && !m.destination && r.status === 'active' ? ' <span class="tag" title="The Meditech report gave no destination and no referred-to location, so this is not flagged as at risk.">Destination not stated</span>' : ''); }
+function refBadgeCore(r) {
   const s = refStatus(r);
   return s === 'lost' ? '<span class="badge b-over">Dropped out</span>' : s === 'complete' ? '<span class="badge b-done">Complete</span>' + (r.onward ? ' <span class="tag" title="Closed automatically: the provider this patient was sent to has since referred them onward.">Referred onward</span>' : r.presumed ? ' <span class="tag" title="Closed automatically: Meditech showed it as scheduled and sent nothing further. Nobody confirmed the visit.">Presumed seen</span>' : '')
     : s === 'risk' ? `<span class="badge b-soon">At risk · ${refWaiting(r)} days</span>` : '<span class="badge b-c">In progress</span>' + (refIsOutside(r) ? ' <span class="tag" title="Sent outside NWSH. It is not flagged at risk, because there is no way to follow up on it from here.">Outside NWSH</span>' : '');
@@ -1456,6 +1460,7 @@ const ui = {
   act: { q: '', who: '', method: '', from: '', to: '' },
   sx: { vol: '', metric: 'cases', smooth: 4, rooms: {} },
   im: { id: '', period: '6', mods: {}, sites: {}, showAll: false, rank: '' },
+  au: { month: '', fam: '', showAll: false, allPay: false },
   fin: { group: 'clinic', period: 'ytd', sort: 'ebitda', dir: 1, pl: 'cy', open: {}, what: {}, showHosp: false, cost: 'finance', cmp: 'bu', code: {}, pay: null },
   bl: { loc: '', prov: '', month: '', sort: 'w', dir: -1, showAll: false, view: 'prof' },
   sec: {},
@@ -1502,7 +1507,7 @@ function route() {
       break;
     }
     case 'activity': main.innerHTML = viewActivity(); updateActivityTable(); break;
-    case 'reports': { const sub = parts[1] || 'referrals'; main.innerHTML = sub === 'surgeons' ? viewScorecard(parts[2] || '') : sub === 'imaging' ? viewImaging(parts[2] || '') : sub === 'clinics' ? viewFinancials(parts[2] || '') : sub === 'billing' ? viewBilling() : sub === 'downstream' ? viewDownstream() : viewReportsReferrals(); break; }
+    case 'reports': { const sub = parts[1] || 'referrals'; main.innerHTML = sub === 'surgeons' ? viewScorecard(parts[2] || '') : sub === 'imaging' ? viewImaging(parts[2] || '') : sub === 'clinics' ? viewFinancials(parts[2] || '') : sub === 'billing' ? viewBilling() : sub === 'downstream' ? viewDownstream() : sub === 'auths' ? viewAuths() : viewReportsReferrals(); break; }
     case 'scorecard': location.hash = '#/reports/surgeons' + (parts[1] ? '/' + parts[1] : ''); return;
     case 'imaging': location.hash = '#/reports/imaging' + (parts[1] ? '/' + parts[1] : ''); return;
     case 'settings': main.innerHTML = viewSettings(); loadDigestStatus(); break;
@@ -3007,6 +3012,7 @@ async function pdfText(file) {
   return out;
 }
 async function importMeditech(file) {
+  if (/\.(xlsx|xlsm|xls)$/i.test(file.name || '')) return importArm(file);   // the Excel report from Meditech (ARMAuthData)
   let parsed;
   try {
     const name = (file.name || '').toLowerCase();
@@ -3014,7 +3020,7 @@ async function importMeditech(file) {
     else if (name.endsWith('.pdf')) { toast('Reading the PDF…'); parsed = parseMeditechWorklist(await pdfText(file)); }
     else parsed = parseMeditechWorklist(await file.text());
   } catch (e) { toast('That file could not be read: ' + (e && e.message ? e.message : e), 'err'); return; }
-  if (!parsed.rows.length) { toast('No referral records were found in that file. Use the "Referrals - All" worklist printed from Meditech (ARM Tracking).', 'err'); return; }
+  if (!parsed.rows.length) { toast('No referral records were found in that file. Use the Excel report from Meditech (ARMAuthData sheet) or the "Referrals - All" worklist printed from Meditech (ARM Tracking).', 'err'); return; }
   const plan = planMeditechImport(parsed);
   const n = plan.news.length, u = plan.updates.length, d = plan.drop.size;
   const kinds = {}; plan.news.forEach(({ row }) => { const k = meditechOutcome(row).kind; kinds[k] = (kinds[k] || 0) + 1; });
@@ -3034,6 +3040,333 @@ async function importMeditech(file) {
   if (!(n + u + d)) saveDB();
   const label = n + u ? `Import ${n + u} referral${n + u === 1 ? '' : 's'}${d ? ` and merge ${d}` : ''}` : d ? `Merge ${d} duplicate${d === 1 ? '' : 's'}` : 'Nothing to import';
   openModal({ title: 'Import from Meditech', body, narrow: true, submitLabel: label, onSubmit: n + u + d ? () => { applyMeditechImport(plan); const o = closeOnwardReferrals(), ps = closePresumedSeen(); saveDB(); toast(`${n} added, ${u} updated${d ? `, ${d} duplicates merged` : ''}${o ? `, ${o} marked as seen (referred onward)` : ''}${ps ? `, ${ps} closed as presumed seen` : ''}`); rerender(); return true; } : null });
+}
+
+/* ====================================================================================
+   Meditech ARM report (Excel workbook, sheet "ARMAuthData"): every tracking line for a date range.
+   - Referral lines, out of the clinics and in to them, go to the referral tracker by MRN and initials.
+   - Every line is also counted by month, type, provider, payer and status for the Authorizations report.
+   The workbook is read in the browser. Patient names are cut down to initials here; the account,
+   policy, diagnosis and CPT columns are never read, and of the Provider List sheet only the code
+   and name columns are.
+   ==================================================================================== */
+const ARM_STATUS = { REFSENT: 'Referral Sent', CMP: 'Complete', SCHEDREF: 'Scheduled Referral', READYSCHED: 'Ready to be Scheduled', PENDING: 'Pending', CANCELLED: 'Cancelled', REFPEND: 'Referral Pending', PENDAUTH: 'Pending Auth', CLOSED: 'Closed', SCHEDINSAU: 'Scheduled Ins/Auth Verified', REFOUT: 'Referral Outside', REFINPROC: 'Referral In Process', APPROVED: 'Approved', DENIED: 'Denied', INPROCESS: 'In Process', PROVAPP: 'Prov App/Rdy to Schedule', PENDCLIN: 'Pending Clinical', DECBYPT: 'Declined by Patient', PENDPROV: 'Pending Provider Review', NOAUTHNEED: 'No Auth Needed', 'INT.IMAGIN': 'Internal Imaging', INSPEND: 'Insurance Pending', ORDERED: 'Ordered', EXPIRED: 'Expired', RADPENDAUT: 'Rad Pend Auth',
+  // codes the printed worklist has not shown; the wording is a plain reading of the code
+  SCHPEND: 'Pending Scheduling', DENNFA: 'Denied, no further action', AUTHWAIT: 'Waiting on Auth', AUTHTEAM: 'With Auth Team', CLEARAUTH: 'Auth Cleared', PENDPT: 'Pending Patient', PENDPCP: 'Pending PCP' };
+// referral types: the code in the report -> the name the printed worklist uses for the same type
+const ARM_TYPES = { 'AMB.AXIS': 'Axis Spine Center Referral', 'AMB.ENT': 'ENT Referral', 'AMB.FMA': 'Family Med Athol Referral', 'AMB.FMCDA': 'Family Med Dalton Referral', 'AMB.FMPF': 'Family Med PF Referral', 'AMB.FMSTM': 'Family Med St Maries Referral', 'AMB.GBS': 'General & Breast Referral', 'AMB.DC': 'General Surgery & GI Referral', 'AMB.HS': 'Hand to Shoulder Center Ref', 'AMB.INTMED': 'Internal Medicine Referral', 'AMB.UCLIC': 'Lakeland Imm Care Referral', 'AMB.PEDS': 'NW Pediatrics Referral', 'AMB.PRESUR': 'NW Pre Surg Clinic Referral', NWPULMREF: 'NW Pulmonary Referral', 'AMB.UCA': 'NW Urgent Care Athol Referral', 'AMB.UCCDA': 'NW Urgent Care CDA Referral', 'AMB.UCPF': 'NW Urgent Care PF Referral', 'AMB.WOMEN': "NW Women's Care Referral", 'AMB.OCCPF': 'Occ Med PF Referral', 'AMB.OCCCDA': 'Occ Medicine CDA Referral', OTREF: 'Occupational Therapy Referral', 'AMB.NWSC': 'Sleep Center Referral',
+  'AMB.BONE': 'NW Bone Health Referral', 'AMB.ISC': 'Inland Shoulder Clinic Referral', 'AMB.PUL': 'NW Pulmonary Referral', 'AMB.PRES': 'NW Pre Surg Clinic Referral', 'AMB.WOM': "NW Women's Care Referral", OUT: 'Outside Referral', OUTBOUND: 'Outside Referral', AMBREF: 'Ambulatory Referral', AMBORDER: 'Ambulatory Order' };
+const ARM_OTHER = { MRI: 'MRI', CT: 'CT', US: 'Ultrasound', MAMMO: 'Mammography', DEXA: 'DEXA', FL: 'Fluoroscopy', SURGERY: 'Surgery', IPM: 'Interventional pain', 'PROC.REQ': 'Procedure request', SLEEP: 'Sleep study', IN: 'Incoming referral', INBOUND: 'Incoming referral' };
+const ARM_IMG = ['MRI', 'CT', 'US', 'MAMMO', 'DEXA', 'FL'];
+// NWSH locations: the code in the report -> the name the printed worklist uses
+const ARM_LOCS = { 'NC.AXIS PF': 'Axis Spine Center', 'NC.ISC': 'Inland Shoulder Clinic', 'NC.NW BONE': 'NW Bone Health', 'NC.NW ENT': 'NW ENT', 'NC.NW GBS': 'NW General & Breast Surgery', 'NC.NW PEDS': 'NW Pediatrics', 'NC.NWDC': 'NW General Surgery & GI', 'NC.NWFMA': 'NW Family Medicine Athol', 'NC.NWFMCDA': 'NW Family Medicine CDA', 'NC.NWFMPF': 'NW Family Medicine PF', 'NC.NWHS': 'NW Hand to Shoulder Center', 'NC.NWPULMO': 'NW Pulmonology', 'NC.NWSC': 'NW Sleep Center', 'NC.NWSS': 'NW Social Services', 'NC.NWWOMEN': "NW Women's Care", 'NC.PRE SUR': 'NW Pre-Surgical Clinic', 'NC.UCATHOL': 'NW Urgent Care Athol', 'NC.UCLIC': 'NW Urgent Care Rathdrum', 'NH.AXISIPM': 'Axis Interventional Pain Mgmnt', 'NH.IR': 'Interventional Radiology', 'NH.MRI': 'MRI', 'NH.PT': 'NW Physical Therapy', 'NH.SLEEP': 'NW Sleep Lab',
+  'NH.OT': 'NW Occupational Therapy', 'NH.CT': 'CT', 'NH.US': 'Ultrasound', 'NH.MAMMO': 'Mammography', 'NH.DEXA': 'DEXA', 'NH.XRAY': 'X-ray', 'NH.OR': 'Operating Room', 'NC.NWFMSTM': 'NW Family Medicine St Maries', 'NC.UCCDA': 'NW Urgent Care CDA', 'NC.UCPF': 'NW Urgent Care PF', 'NC.INT MED': 'NW Internal Medicine' };
+const armTxt = (v) => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim());
+const armKey = (s) => armTxt(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const armLetters = (s) => armTxt(s).toUpperCase().replace(/[^A-Z]/g, '');
+const armP2 = (n) => String(n).padStart(2, '0');
+function armDate(v) {
+  if (v === '' || v == null) return '';
+  if (typeof v === 'number') { const d = window.XLSX && XLSX.SSF.parse_date_code(v); return d && d.y > 1990 && d.y < 2100 ? `${d.y}-${armP2(d.m)}-${armP2(d.d)}` : ''; }
+  if (v instanceof Date) return isNaN(v) ? '' : `${v.getFullYear()}-${armP2(v.getMonth() + 1)}-${armP2(v.getDate())}`;
+  const s = String(v).trim(); let m = /^(\d{4})-(\d\d)-(\d\d)/.exec(s); if (m) return m[0];
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/.exec(s); return m ? `${m[3].length === 2 ? '20' + m[3] : m[3]}-${armP2(m[1])}-${armP2(m[2])}` : '';
+}
+function armStatus(s) { const t = armTxt(s); return ARM_STATUS[t.toUpperCase().replace(/\.+$/, '')] || t; }
+/* img, surg, pain, proc, sleep and other are counted only; out and in are referrals and are also tracked by patient */
+function armFamily(t) {
+  if (ARM_IMG.includes(t)) return 'img'; if (t === 'SURGERY') return 'surg'; if (t === 'IPM') return 'pain'; if (t === 'PROC.REQ') return 'proc'; if (t === 'SLEEP') return 'sleep';
+  if (t === 'IN' || t === 'INBOUND' || (/^AMB\..+IN$/.test(t) && !ARM_TYPES[t])) return 'in';
+  if (/^AMB|^OTREF$|^OUT|^NWPULMREF$/.test(t)) return 'out';
+  return 'other';
+}
+function armTypeLabel(t) {
+  if (ARM_TYPES[t] || ARM_OTHER[t]) return ARM_TYPES[t] || ARM_OTHER[t];
+  if (/^AMB\..+IN$/.test(t)) { const b = ARM_TYPES[t.slice(0, -2)]; return b || t.slice(0, -2) + ' Referral'; }
+  return /^AMB/.test(t) ? t + ' Referral' : t;
+}
+function armDestination(code, fam, locRaw) {
+  if (fam === 'in') return 'Inside';
+  if (code === 'OUT' || code === 'OUTBOUND') return 'Outside';
+  if (/^N[CH]\./i.test(locRaw)) return 'Inside';
+  if (!locRaw || /^tbd$/i.test(locRaw)) return '';
+  return 'Outside';
+}
+/* "Holly Heyne" with code HEYHOL -> { first: 'Holly', last: 'Heyne' }: the code is three letters of the last name, then three of the first */
+function armSplitName(full, code) {
+  const t = armTxt(full).split(' ').filter(Boolean); if (t.length < 2) return null;
+  for (let i = 1; i < t.length; i++) { const first = t.slice(0, i).join(' '), last = t.slice(i).join(' '); if (armLetters(last).slice(0, 3) === code.slice(0, 3) && armLetters(first).slice(0, 3) === code.slice(3, 6)) return { first, last }; }
+  return { first: t.slice(0, -1).join(' '), last: t[t.length - 1] };
+}
+async function armParse(file) {
+  if (!window.XLSX) { try { await loadScript('lib/xlsx.full.min.js'); } catch { throw new Error('the spreadsheet reader (lib/xlsx.full.min.js) is missing from the web folder'); } }
+  const buf = await file.arrayBuffer();
+  const names = XLSX.read(buf, { type: 'array', bookSheets: true }).SheetNames || [];
+  const dataName = names.find((n) => /armauth/i.test(n)) || names.find((n) => !/pivot|provider|sheet\d/i.test(n)) || names[0];
+  const provName = names.find((n) => /provider/i.test(n));
+  const wb = XLSX.read(buf, { type: 'array', sheets: [dataName, provName].filter(Boolean), cellDates: false });
+  const grid = XLSX.utils.sheet_to_json(wb.Sheets[dataName], { header: 1, raw: true, defval: '' });
+  const hi = grid.findIndex((r) => r.some((c) => armKey(c) === 'trackingnum'));
+  if (hi < 0) throw new Error('no "Tracking Num" column was found. Use the Meditech ARM report with the ARMAuthData sheet');
+  const col = {}; grid[hi].forEach((h, i) => { const k = armKey(h); if (k && !(k in col)) col[k] = i; });
+  const need = ['status', 'referraltype', 'mrn', 'authorizationeffectivedate'].filter((k) => !(k in col));
+  if (need.length) throw new Error('the sheet is missing the column(s): ' + need.join(', '));
+  const g = (r, k) => (k in col ? r[col[k]] : '');
+  const hasOrderStatus = 'orderstatus' in col, hasDestination = 'destination' in col;
+  const needKey = ['neededbydate', 'neededby', 'neededdate'].find((k) => k in col);
+  const lines = grid.slice(hi + 1).filter((r) => armTxt(g(r, 'trackingnum')));
+
+  /* who is behind each provider code */
+  const book = new Map(), newCodes = {};
+  const saved = (db.settings && db.settings.mtCodes) || {};
+  Object.keys(saved).forEach((c) => { const nm = mtName(saved[c]); if (nm) book.set(c, nm); });
+  if (provName && wb.Sheets[provName]) {
+    const pg = XLSX.utils.sheet_to_json(wb.Sheets[provName], { header: 1, raw: true, defval: '' });
+    const ph = pg.findIndex((r) => r.some((c) => armKey(c) === 'expanse')), pc = {};
+    if (ph >= 0) {
+      pg[ph].forEach((h, i) => { const k = armKey(h); if (k && !(k in pc)) pc[k] = i; });
+      if ('lastname' in pc && 'firstname' in pc) pg.slice(ph + 1).forEach((r) => { const c = armTxt(r[pc.expanse]).toUpperCase(), last = armTxt(r[pc.lastname]), first = armTxt(r[pc.firstname]); if (c && last && !book.has(c)) { book.set(c, { first, last }); newCodes[c] = `${last},${first}`; } });
+    }
+  }
+  const learn = {};
+  lines.forEach((r) => { const c = armTxt(g(r, 'referredbyprovider')).toUpperCase(), n = armTxt(g(r, 'orderingprovname')); if (c && n && !book.has(c)) { const m = learn[c] = learn[c] || {}; m[n] = (m[n] || 0) + 1; } });
+  Object.keys(learn).forEach((c) => { const top = Object.entries(learn[c]).sort((a, b) => b[1] - a[1])[0][0]; const nm = armSplitName(top, c); if (nm) { book.set(c, nm); newCodes[c] = `${nm.last},${nm.first}`; } });
+  const byPrefix = {}; db.physicians.forEach((p) => { const k = armLetters(p.lastName).slice(0, 3) + armLetters(p.firstName).slice(0, 3); if (k.length === 6) (byPrefix[k] = byPrefix[k] || []).push(p); });
+  const who = (code) => { if (!code) return null; if (book.has(code)) return book.get(code); const c = byPrefix[code.slice(0, 6)]; const nm = code.length === 6 && c && c.length === 1 ? { first: c[0].firstName, last: c[0].lastName } : null; book.set(code, nm); if (nm) newCodes[code] = `${nm.last},${nm.first}`; return nm; };
+
+  const months = {}, rowsByKey = new Map(), fam = {}, warnings = [], unknownStatus = {};
+  let asOf = '', merged = 0, noMrn = 0, total = 0;
+  const bump = (o, k, n = 1) => { o[k] = (o[k] || 0) + n; };
+  for (const r of lines) {
+    const code = armTxt(g(r, 'referraltype')).toUpperCase(), eff = armDate(g(r, 'authorizationeffectivedate'));
+    if (!code || !eff) continue;
+    total++;
+    const family = armFamily(code), rawStatus = armTxt(g(r, 'status')), status = armStatus(rawStatus), statusDate = armDate(g(r, 'statusdate'));
+    if (rawStatus && status === rawStatus && /^[A-Z.]+$/.test(rawStatus)) bump(unknownStatus, rawStatus);
+    if (statusDate > asOf) asOf = statusDate;
+    const pcode = armTxt(g(r, 'referredbyprovider')).toUpperCase(), nm = who(pcode), clinic = armTxt(g(r, 'referredbyproviderclinicname')).replace(/^(0|none)$/i, '');
+    const toLast = armTxt(g(r, 'referredtolastname')), toFirst = armTxt(g(r, 'referredtofirstname'));
+    const payer = armTxt(g(r, 'primaryinsurancename')) || 'Not recorded';
+    /* counts for the Authorizations report: the surgeon for surgery lines, the ordering or referring provider otherwise */
+    const mo = months[eff.slice(0, 7)] = months[eff.slice(0, 7)] || { by: {}, pay: {}, prov: {}, n: 0 };
+    const pk = family === 'surg' && toLast ? `@${toLast},${toFirst}` : pcode;
+    mo.n++; bump(fam, family);
+    bump(mo.by, [code, pk, status].join('|')); bump(mo.pay, [code, payer, status].join('|'));
+    if (pk && !mo.prov[pk]) mo.prov[pk] = pk[0] === '@' ? [toLast, toFirst, ''] : [nm ? nm.last : '', nm ? nm.first : '', clinic];
+    if (family !== 'out' && family !== 'in') continue;
+
+    const mrn = armTxt(g(r, 'mrn')).toUpperCase();
+    if (!mrn) { noMrn++; continue; }
+    const first = armTxt(g(r, 'patientfirstname')), last = armTxt(g(r, 'patientlastname'));
+    const locRaw = armTxt(g(r, 'referredtolocation')), trk = armTxt(g(r, 'trackingnum')), orderNum = armTxt(g(r, 'ordernumber'));
+    const inbound = family === 'in', byLoc = armTxt(g(r, 'referredbylocation'));
+    const row = {
+      trackingNum: trk, mrn, initials: ((first[0] || '') + (last[0] || '')).toUpperCase(), effDate: eff, priority: '', referralType: armTypeLabel(code) + (inbound ? ' (incoming)' : ''), typeCode: code, inbound,
+      order: armTxt(g(r, 'ordername')), authStatus: status, orderStatus: hasOrderStatus ? armTxt(g(r, 'orderstatus')) : '', statusDate, orderStart: armDate(g(r, 'orderdate')),
+      neededBy: needKey ? armDate(g(r, needKey)) : '', expDate: '',
+      referredBy: nm ? `${nm.last},${nm.first}` : '',
+      referredByLocation: inbound ? (byLoc && !/^extreferral$/i.test(byLoc) ? byLoc : nm ? clinic : (pcode ? pcode + (clinic ? ' · ' + clinic : '') : 'Outside provider (not named)')) : (nm ? '' : pcode ? pcode + (clinic ? ' · ' + clinic : '') : ''),
+      referredByGroup: clinic,
+      destination: hasDestination && armTxt(g(r, 'destination')) ? armTxt(g(r, 'destination')) : armDestination(code, family, locRaw), destDerived: !(hasDestination && armTxt(g(r, 'destination'))),
+      referredTo: toLast ? `${toLast},${toFirst}` : '', referredToLocation: ARM_LOCS[locRaw.toUpperCase()] || (/^extreferral$/i.test(locRaw) ? '' : locRaw) || (inbound ? armTypeLabel(code).replace(/ Ref(erral)?$/, '') : ''), referredToGroup: '',
+      payer: payer === 'Not recorded' ? '' : payer, assignedUser: '', authNumber: armTxt(g(r, 'authorizationnum')), referralNumber: armTxt(g(r, 'referralnum')), key: 'trk:' + trk,
+    };
+    // one order tracked on two lines to the same place is one referral: keep the line with the later status
+    const dk = orderNum ? [mrn, code, orderNum, locRaw, row.referredTo].join('|') : 'trk|' + trk;
+    const prev = rowsByKey.get(dk);
+    if (prev) { merged++; if ((row.statusDate || '') > (prev.statusDate || '')) rowsByKey.set(dk, row); } else rowsByKey.set(dk, row);
+  }
+  if (!total) throw new Error('no tracking lines were found on the sheet');
+  if (noMrn) warnings.push(`${noMrn} referral line${noMrn === 1 ? ' has' : 's have'} no MRN and ${noMrn === 1 ? 'was' : 'were'} counted but not tracked.`);
+  if (!hasOrderStatus) warnings.push('The report has no "Order Status" column, so a referral is only closed when its status says Complete, Closed, Cancelled, Denied, Declined or Expired. Referrals already closed from the printed worklist stay closed.');
+  if (!hasDestination) warnings.push('The report has no "Destination" column. Inside or outside is worked out from the referred-to location; where that is blank it is left as not stated.');
+  const us = Object.entries(unknownStatus).sort((a, b) => b[1] - a[1]);
+  if (us.length) warnings.push('Status code' + (us.length === 1 ? '' : 's') + ' new to the reader, kept as written: ' + us.slice(0, 6).map(([k, v]) => `${k} (${v})`).join(', ') + '.');
+  const [y, m, d] = (asOf || todayISO()).split('-');
+  const auths = Object.keys(months).sort().map((mk) => ({ id: 'arm-' + mk, month: mk, asOf: asOf || todayISO(), n: months[mk].n,
+    by: Object.entries(months[mk].by).map(([k, n]) => [...k.split('|'), n]), pay: Object.entries(months[mk].pay).map(([k, n]) => [...k.split('|'), n]), prov: months[mk].prov }));
+  let named = 0, coded = 0; rowsByKey.forEach((row) => { if (row.referredBy) named++; else if (row.referredByLocation) coded++; });
+  return { arm: true, trackingDate: `${m}/${d}/${y.slice(2)}`, asOf: asOf || todayISO(), total, rows: [...rowsByKey.values()], merged, fam, auths, warnings, newCodes, monthsRead: Object.keys(months).sort(), named, coded };
+}
+const armNorm = (s) => armTxt(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const armDayGap = (a, b) => (a && b ? Math.abs(daysBetween(a, b)) : 9999);
+/* Is this stored referral, first read from the printed worklist, the same one as this report line? */
+function armGap(r, row) {
+  const l = r.legs[0], m = l.meditech || {};
+  const gap = Math.min(armDayGap(l.sentDate, row.orderStart), armDayGap(l.sentDate, row.effDate), armDayGap(l.sentDate, row.statusDate));
+  if (gap > 45) return null;
+  const o1 = armNorm(m.order), o2 = armNorm(row.order);
+  if (o1 && o2) { if (o1 !== o2) return null; }
+  else if (m.referralType !== row.referralType && m.referralType !== 'Other referral') return null;
+  return gap + (m.toLoc && row.referredToLocation && armNorm(m.toLoc) !== armNorm(row.referredToLocation) ? 0.5 : 0) + (m.referralType !== row.referralType ? 0.25 : 0);
+}
+function planArmImport(parsed) {
+  const plan = { arm: true, news: [], updates: [], relinks: [], unchanged: 0, older: 0, matched: 0, mentions: 0, linked: 0, known: 0, trackingDate: parsed.trackingDate, warnings: parsed.warnings || [], drop: meditechDuplicateIds() };
+  const byTrk = new Map(), byMrn = new Map();
+  db.referrals.forEach((r) => {
+    if (r.source !== 'meditech' || plan.drop.has(r.id) || !r.legs || !r.legs.length) return;
+    const m = r.legs[0].meditech || {};
+    if (m.trackingNum) byTrk.set(m.trackingNum, r);
+    else { const k = refMrnKey(r.mrn); if (!byMrn.has(k)) byMrn.set(k, []); byMrn.get(k).push(r); }
+  });
+  /* referrals first read from the printed worklist carry no tracking number: pair each with the report line for the
+     same patient and order whose date is closest, best pairs first, so a repeat referral a month earlier cannot take its place */
+  const pairs = [];
+  parsed.rows.forEach((row, i) => { if (byTrk.has(row.trackingNum)) return; for (const r of byMrn.get(refMrnKey(row.mrn)) || []) { const gp = armGap(r, row); if (gp !== null) pairs.push([gp, i, r]); } });
+  pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const taken = new Set(), linkOf = new Map();
+  for (const [, i, r] of pairs) { if (taken.has(r.id) || linkOf.has(i)) continue; taken.add(r.id); linkOf.set(i, r); }
+  for (let i = 0; i < parsed.rows.length; i++) {
+    const row = parsed.rows[i];
+    let existing = byTrk.get(row.trackingNum);
+    if (existing) plan.known++;
+    else if (linkOf.has(i)) { existing = linkOf.get(i); plan.linked++; }
+    const leg = meditechLeg(row, parsed.trackingDate);
+    Object.assign(leg.meditech, { trackingNum: row.trackingNum, effDate: row.effDate, typeCode: row.typeCode }); if (row.inbound) leg.meditech.direction = 'in'; if (row.destDerived && !row.destination) leg.meditech.destUnknown = true;
+    for (const party of [row.referredBy, row.referredTo]) if (party) { plan.mentions++; if ((party === row.referredBy ? leg.from : leg.to).physicianId) plan.matched++; }
+    if (!existing) { plan.news.push({ row, leg }); continue; }
+    const old = existing.legs[0].meditech || {};
+    // keep what the printed worklist told us and this report does not carry (order status, destination, needed-by date...)
+    const med = Object.assign({}, old); Object.keys(leg.meditech).forEach((k) => { const v = leg.meditech[k]; if (v !== '' && v != null) med[k] = v; });
+    if (row.destDerived && old.destination) med.destination = old.destination;
+    if (med.destination) delete med.destUnknown;
+    leg.meditech = med;
+    const same = old.authStatus === row.authStatus && old.statusDate === row.statusDate && (!row.orderStatus || old.orderStatus === row.orderStatus);
+    const stale = !same && old.statusDate && row.statusDate && row.statusDate < old.statusDate;   // an older report must not undo newer information
+    if (same || stale) { if (same) plan.unchanged++; else plan.older++; if (old.trackingNum !== row.trackingNum || existing.meditechKey !== row.key) plan.relinks.push({ existing, row }); continue; }
+    plan.updates.push({ row, leg, existing });
+  }
+  return plan;
+}
+function applyArmImport(plan, parsed) {
+  applyMeditechImport(plan);
+  plan.updates.forEach(({ existing, row }) => { existing.meditechKey = row.key; });
+  plan.relinks.forEach(({ existing, row }) => { existing.meditechKey = row.key; const m = existing.legs[0].meditech = existing.legs[0].meditech || {}; m.trackingNum = row.trackingNum; if (!m.effDate) m.effDate = row.effDate; if (!m.typeCode) m.typeCode = row.typeCode; });
+  const keep = (db.auths || []).filter((a) => !parsed.auths.some((n) => n.id === a.id));
+  db.auths = [...keep, ...parsed.auths].sort((a, b) => String(a.month).localeCompare(String(b.month)));
+  if (Object.keys(parsed.newCodes).length) db.settings.mtCodes = Object.assign({}, db.settings.mtCodes || {}, parsed.newCodes);
+}
+async function importArm(file) {
+  let parsed;
+  toast('Reading the workbook. A large report can take a minute…');
+  await new Promise((r) => setTimeout(r, 60));
+  try { parsed = await armParse(file); }
+  catch (e) { toast('That workbook could not be read: ' + (e && e.message ? e.message : e), 'err'); return; }
+  const plan = planArmImport(parsed);
+  const n = plan.news.length, u = plan.updates.length, d = plan.drop.size, f = parsed.fam;
+  const kinds = {}; plan.news.forEach(({ row }) => { const k = meditechOutcome(row).kind; kinds[k] = (kinds[k] || 0) + 1; });
+  const inN = parsed.rows.filter((r) => r.inbound).length, outN = parsed.rows.length - inN;
+  const span = parsed.monthsRead.length ? `${fmtMonth(parsed.monthsRead[0])}${parsed.monthsRead.length > 1 ? ' to ' + fmtMonth(parsed.monthsRead[parsed.monthsRead.length - 1]) : ''}` : '';
+  const li = (a, b) => `<li><span>${a}</span><b>${b}</b></li>`;
+  const body = `
+    <p>Meditech report for <b>${esc(span)}</b>, statuses as of <b>${esc(fmtDate(parsed.asOf))}</b>: <b>${volInt(parsed.total)}</b> tracking lines.</p>
+    <h3 style="margin:14px 0 4px;font-size:15px">Referrals, tracked by MRN and initials</h3>
+    <ul class="list small" style="margin:6px 0 10px">
+      ${li('Referrals out of the clinics', volInt(outN))}
+      ${li('Referrals in to the clinics', volInt(inN))}
+      ${parsed.merged ? li('<span class="muted">Lines that repeat one order to the same place, merged</span>', volInt(parsed.merged)) : ''}
+      ${li('New referrals to add', volInt(n))}
+      ${li('Already tracked, status changed in Meditech', volInt(u))}
+      ${li('Already tracked, no change', volInt(plan.unchanged))}
+      ${plan.older ? li('Already tracked with newer information than this report', volInt(plan.older)) : ''}
+      ${plan.linked ? li('<span class="muted">Of those already tracked, first read from the printed worklist and now matched to their tracking number</span>', volInt(plan.linked)) : ''}
+      ${d ? li('Duplicates from earlier imports to merge', volInt(d)) : ''}
+      ${n ? `<li><span class="muted">Of the new ones: ${volInt(kinds.open || 0)} open, ${volInt(kinds.scheduled || 0)} scheduled, ${volInt(kinds.complete || 0)} completed, ${volInt(kinds.lost || 0)} cancelled / denied / declined / expired</span><span></span></li>` : ''}
+      ${li('Providers matched to a physician record', `${volInt(plan.matched)} of ${volInt(plan.mentions)}`)}
+    </ul>
+    <h3 style="margin:14px 0 4px;font-size:15px">Counted for the Authorizations report, no patient detail kept</h3>
+    <ul class="list small" style="margin:6px 0 10px">
+      ${li('Imaging', volInt(f.img || 0))}${li('Surgery', volInt(f.surg || 0))}${li('Referrals (out and in)', volInt((f.out || 0) + (f.in || 0)))}${li('Interventional pain, procedure requests, sleep studies, other', volInt((f.pain || 0) + (f.proc || 0) + (f.sleep || 0) + (f.other || 0)))}
+    </ul>
+    ${plan.warnings.length ? `<div class="notice" style="margin-top:10px">${ico('i-alert')}<div>${plan.warnings.slice(0, 6).map(esc).join('<br>')}</div></div>` : ''}
+    <p class="help" style="margin-top:12px">The workbook is read on this computer and is not uploaded. Patients are stored by MRN and initials only; names, account numbers, policy numbers and diagnoses are not kept. Dates and checkpoints you have entered by hand are never overwritten.</p>`;
+  const label = n + u ? `Import ${volInt(n + u)} referral${n + u === 1 ? '' : 's'} and the counts` : 'Save the counts';
+  openModal({ title: 'Import the Meditech report', body, submitLabel: label, onSubmit: () => {
+    applyArmImport(plan, parsed); const o = closeOnwardReferrals(), ps = closePresumedSeen(); saveDB();
+    toast(`${volInt(n)} added, ${volInt(u)} updated${d ? `, ${d} duplicates merged` : ''}${o ? `, ${volInt(o)} marked as seen (referred onward)` : ''}${ps ? `, ${volInt(ps)} closed as presumed seen` : ''}. Authorizations report updated for ${parsed.auths.length} month${parsed.auths.length === 1 ? '' : 's'}.`);
+    rerender(); return true; } });
+}
+
+/* ---------- Authorizations report: counts from the Meditech ARM report ---------- */
+const AU_FAMS = [['img', 'Imaging'], ['surg', 'Surgery'], ['out', 'Referrals out'], ['in', 'Referrals in'], ['pain', 'Interventional pain'], ['proc', 'Procedure requests'], ['sleep', 'Sleep studies'], ['other', 'Other']];
+const AU_GROUPS = [['done', 'Complete / closed'], ['ok', 'Approved / no auth needed'], ['sched', 'Scheduled'], ['open', 'Open'], ['denied', 'Denied'], ['cancel', 'Cancelled / declined'], ['expired', 'Expired']];
+function auGroup(s) {
+  const a = String(s || '').toLowerCase();
+  return /^(complete|closed)/.test(a) ? 'done' : /^(approved|no auth needed|auth cleared)/.test(a) ? 'ok' : /^scheduled/.test(a) ? 'sched' : /^denied/.test(a) ? 'denied' : /^(cancel|declined)/.test(a) ? 'cancel' : /^expired/.test(a) ? 'expired' : 'open';
+}
+function auRecs() { return (db.auths || []).filter((r) => r && r.month && Array.isArray(r.by)).sort((a, b) => a.month.localeCompare(b.month)); }
+function viewAuths() {
+  const actions = `<button class="btn" data-act="import-meditech">${ico('i-upload')}Upload the Meditech report</button>`;
+  const head = finHead('Orders and authorizations', 'Every Meditech tracking line by month, type, provider and payer: what was approved, what is still open, what was denied.', 'auths', actions);
+  const all = auRecs();
+  if (!all.length) return head + `<div class="card empty"><p style="margin:0 0 8px;font-size:17px"><b>No Meditech report has been loaded yet.</b></p><p style="margin:0">Upload the Excel report with the <b>ARMAuthData</b> sheet. Referral lines also go to the referral tracker; everything else is kept here as counts only.</p></div>`;
+  const f = ui.au, recs = f.month ? all.filter((r) => r.month === f.month) : all;
+  const blank = () => { const o = { n: 0 }; AU_GROUPS.forEach(([k]) => { o[k] = 0; }); return o; };
+  const add = (o, grp, n) => { o.n += n; o[grp] += n; };
+  const tot = blank(), byFam = {}, byType = {}, byProv = {}, byPay = {}, byMonth = {}, prov = {};
+  for (const rec of recs) {
+    Object.assign(prov, rec.prov || {});
+    const bm = byMonth[rec.month] = { n: 0 };
+    for (const [t, pk, st, n] of rec.by) {
+      const fam = armFamily(t); bm[fam] = (bm[fam] || 0) + n; bm.n += n;
+      if (f.fam && fam !== f.fam) continue;
+      const grp = auGroup(st);
+      add(tot, grp, n); add(byFam[fam] = byFam[fam] || blank(), grp, n); add(byType[t] = byType[t] || blank(), grp, n);
+      const k = pk || '(none)'; const p = byProv[k] = byProv[k] || Object.assign(blank(), { fam: {} }); add(p, grp, n); p.fam[fam] = (p.fam[fam] || 0) + n;
+    }
+    for (const [t, payer, st, n] of rec.pay || []) { if (f.fam && armFamily(t) !== f.fam) continue; add(byPay[payer] = byPay[payer] || blank(), auGroup(st), n); }
+  }
+  const share = (a, b) => (b ? Math.round((a / b) * 1000) / 10 + '%' : '—');
+  const cell = (v) => (v ? volInt(v) : '<span class="muted">—</span>');
+  const grpHead = AU_GROUPS.map(([, l]) => `<th class="num" style="white-space:normal;min-width:84px">${l}</th>`).join('');
+  const grpCells = (o) => AU_GROUPS.map(([k]) => `<td class="num">${cell(o[k])}</td>`).join('');
+  const famLabel = Object.fromEntries(AU_FAMS);
+  const provRow = (k) => { const m = prov[k] || []; const name = k === '(none)' ? 'No provider on the line' : m[0] ? `${m[1]} ${m[0]}`.trim() : k; const ph = m[0] ? findPhysicianByName(m[1], m[0]) : null; return { name, clinic: m[2] || '', ph, code: k[0] === '@' || k === '(none)' ? '' : k }; };
+  const provs = Object.entries(byProv).sort((a, b) => b[1].n - a[1].n), shown = f.showAll ? provs : provs.slice(0, 25);
+  const pays = Object.entries(byPay).sort((a, b) => b[1].n - a[1].n), paysShown = f.allPay ? pays : pays.slice(0, 20);
+  const famsOn = AU_FAMS.filter(([k]) => all.some((r) => r.by.some((x) => armFamily(x[0]) === k)));
+  const asOf = recs.reduce((m, r) => (r.asOf > m ? r.asOf : m), '');
+  const kpis = [
+    { l: 'Tracking lines', v: volInt(tot.n), c: f.fam ? esc(famLabel[f.fam]) : 'all types' },
+    { l: 'Approved or no auth needed', v: volInt(tot.ok), c: share(tot.ok, tot.n) },
+    { l: 'Complete or closed', v: volInt(tot.done), c: share(tot.done, tot.n) },
+    { l: 'Still open or scheduled', v: volInt(tot.open + tot.sched), c: share(tot.open + tot.sched, tot.n) },
+    { l: 'Denied', v: volInt(tot.denied), c: share(tot.denied, tot.n), red: tot.denied > 0 },
+    { l: 'Cancelled, declined or expired', v: volInt(tot.cancel + tot.expired), c: share(tot.cancel + tot.expired, tot.n) },
+  ];
+  return head + `
+    <section class="card no-print" style="margin-bottom:18px">
+      <div class="filters" style="display:flex;flex-wrap:wrap;gap:14px 22px;align-items:flex-end">
+        <label class="field"><span class="field-label">Month</span><select data-change="au-month" aria-label="Month"><option value="">All ${all.length} months</option>${all.map((r) => `<option value="${r.month}" ${f.month === r.month ? 'selected' : ''}>${esc(fmtMonth(r.month))}</option>`).join('')}</select></label>
+        <label class="field"><span class="field-label">Type of line</span><select data-change="au-fam" aria-label="Type of line"><option value="">All types</option>${famsOn.map(([k, l]) => `<option value="${k}" ${f.fam === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <span class="small muted" style="padding-bottom:8px">Months are by the line's effective date. Statuses as of ${esc(fmtDate(asOf))}.</span>
+      </div>
+    </section>
+    <div class="kpis" style="margin-bottom:18px">${kpis.map((k) => `<div class="kpi ${k.red ? 'red' : ''}"><div class="label">${k.l}</div><div class="value" style="font-size:26px">${k.v}</div><span class="small muted">${k.c}</span></div>`).join('')}</div>
+    <section class="card">
+      <div class="card-head"><h2>By month</h2><span class="hint">tracking lines by type</span></div>
+      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Month</th>${famsOn.map(([, l]) => `<th class="num" style="white-space:normal">${l}</th>`).join('')}<th class="num">Total</th></tr></thead>
+        <tbody>${all.map((r) => { const bm = byMonth[r.month] || (() => { const o = { n: 0 }; r.by.forEach(([t, , , n]) => { const k = armFamily(t); o[k] = (o[k] || 0) + n; o.n += n; }); return o; })(); return `<tr${f.month && f.month !== r.month ? ' class="muted"' : ''}><td><b>${esc(fmtMonth(r.month))}</b></td>${famsOn.map(([k]) => `<td class="num">${cell(bm[k])}</td>`).join('')}<td class="num"><b>${volInt(bm.n)}</b></td></tr>`; }).join('')}</tbody></table></div>
+    </section>
+    <section class="card" style="margin-top:18px">
+      <div class="card-head"><h2>By type and status</h2><span class="hint">${f.month ? esc(fmtMonth(f.month)) : 'all months'}</span></div>
+      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Type</th><th class="num">Lines</th>${grpHead}</tr></thead>
+        <tbody>${Object.entries(byType).sort((a, b) => b[1].n - a[1].n).map(([t, o]) => `<tr><td><b>${esc(armTypeLabel(t))}</b>${armFamily(t) === 'in' ? ' <span class="tag">Incoming</span>' : ''}<div class="sub">${esc(t)} · ${esc(famLabel[armFamily(t)])}</div></td><td class="num"><b>${volInt(o.n)}</b></td>${grpCells(o)}</tr>`).join('')}
+        <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${volInt(tot.n)}</b></td>${AU_GROUPS.map(([k]) => `<td class="num"><b>${volInt(tot[k])}</b></td>`).join('')}</tr></tbody></table></div>
+    </section>
+    <section class="card" style="margin-top:18px">
+      <div class="card-head"><h2>By provider</h2><span class="hint">${provs.length} providers · the surgeon for surgery lines, the ordering or referring provider otherwise</span></div>
+      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Provider</th><th>Clinic</th><th class="num">Lines</th>${f.fam ? '' : famsOn.slice(0, 4).map(([, l]) => `<th class="num" style="white-space:normal">${l}</th>`).join('')}<th class="num">Denied</th><th class="num" style="white-space:normal">Cancelled / declined</th><th class="num">Expired</th><th class="num" style="white-space:normal">Open or scheduled</th></tr></thead>
+        <tbody>${shown.map(([k, o]) => { const p = provRow(k); return `<tr><td>${p.ph ? `<a href="#/physician/${p.ph.id}"><b>${esc(p.name)}</b></a>` : `<b>${esc(p.name)}</b>`}${p.code && p.code !== p.name ? `<div class="sub">${esc(p.code)}</div>` : ''}</td><td>${esc(p.clinic) || '<span class="muted">—</span>'}</td><td class="num"><b>${volInt(o.n)}</b></td>${f.fam ? '' : famsOn.slice(0, 4).map(([fk]) => `<td class="num">${cell(o.fam[fk])}</td>`).join('')}<td class="num">${cell(o.denied)}</td><td class="num">${cell(o.cancel)}</td><td class="num">${cell(o.expired)}</td><td class="num">${cell(o.open + o.sched)}</td></tr>`; }).join('')}</tbody></table></div>
+      ${provs.length > 25 ? `<p class="help" style="margin:8px 0 0"><button class="btn sm link" data-act="au-all">${f.showAll ? 'Show the top 25' : `Show all ${provs.length}`}</button></p>` : ''}
+    </section>
+    <section class="card" style="margin-top:18px">
+      <div class="card-head"><h2>By payer</h2><span class="hint">${pays.length} payers · primary insurance on the line</span></div>
+      <div class="table-wrap"><table class="breakdown"><thead><tr><th>Payer</th><th class="num">Lines</th><th class="num" style="white-space:normal">Approved / no auth needed</th><th class="num">Denied</th><th class="num" style="white-space:normal">Denied, share of lines</th><th class="num" style="white-space:normal">Cancelled / declined</th><th class="num">Expired</th><th class="num" style="white-space:normal">Open or scheduled</th></tr></thead>
+        <tbody>${paysShown.map(([k, o]) => `<tr><td><b>${esc(k)}</b></td><td class="num"><b>${volInt(o.n)}</b></td><td class="num">${cell(o.ok)}</td><td class="num">${cell(o.denied)}</td><td class="num">${o.denied ? share(o.denied, o.n) : '<span class="muted">—</span>'}</td><td class="num">${cell(o.cancel)}</td><td class="num">${cell(o.expired)}</td><td class="num">${cell(o.open + o.sched)}</td></tr>`).join('')}</tbody></table></div>
+      ${pays.length > 20 ? `<p class="help" style="margin:8px 0 0"><button class="btn sm link" data-act="au-allpay">${f.allPay ? 'Show the top 20' : `Show all ${pays.length}`}</button></p>` : ''}
+      <p class="help" style="margin:10px 0 0">A line is one entry in Meditech's authorization and referral tracking, not one patient or one visit. "Open" covers every status that is not final, such as Pending, Referral Sent and Ready to be Scheduled. Meditech often leaves a line at Scheduled or Approved after the visit happens, so open and scheduled counts for older months overstate what is really outstanding.</p>
+    </section>`;
 }
 
 const REF_QUICK = {
@@ -3936,7 +4269,7 @@ async function importBackup(file) {
     const d = normalizeDB(data.db);
     if (MODE === 'server') {
       try {
-        const r = await api('replace', { data: { clinics: d.clinics, physicians: d.physicians, contacts: d.contacts, referrals: d.referrals, tasks: d.tasks, volumes: d.volumes, imaging: d.imaging, financials: d.financials || [], charges: d.charges || [], settings: [{ id: 'main', ...d.settings }] } });
+        const r = await api('replace', { data: { clinics: d.clinics, physicians: d.physicians, contacts: d.contacts, referrals: d.referrals, tasks: d.tasks, volumes: d.volumes, imaging: d.imaging, financials: d.financials || [], charges: d.charges || [], auths: d.auths || [], settings: [{ id: 'main', ...d.settings }] } });
         serverVersion = r.version; db = d; snapshot = takeSnapshot(db);
       } catch (e) { toast('The backup could not be restored: ' + e.message, 'err'); return; }
     } else {
@@ -4835,7 +5168,7 @@ function finStackSVG(months, groups, label) {
 /* ---------- views ---------- */
 function finSwitcher(which) {
   const tab = (key, href, label, ic, tip, c, cs) => `<a class="${which === key ? 'on' : ''}" href="${href}" style="--c:${c};--cs:${cs}"${which === key ? ' aria-current="page"' : ''}><span class="rnav-ico">${ico(ic)}</span><span class="rnav-txt"><b>${label}</b><small>${tip}</small></span></a>`;
-  return `<nav class="rnav" aria-label="Report">${tab('referrals', '#/reports', 'Referral tracking', 'i-route', 'Where referrals stand', '#146D8D', '#e3eff4')}${tab('surgeons', '#/reports/surgeons', 'Surgical volume', 'i-chart', 'Cases by surgeon and room', '#2f7f36', '#e8f4e9')}${tab('imaging', '#/reports/imaging', 'Imaging referrals', 'i-search', 'Who orders imaging', '#714F39', '#f2ece8')}${tab('clinics', '#/reports/clinics', 'Clinic financials', 'i-home', 'Profit and break-even', '#9a6410', '#fdf1dc')}${tab('billing', '#/reports/billing', 'Provider billing', 'i-list', 'Codes, RVUs and charges', '#44546a', '#e8ecf1')}${tab('downstream', '#/reports/downstream', 'Downstream impact', 'i-arrow-right', 'Where surgeons\' cases come from', '#5b4b8a', '#ece9f5')}</nav>`;
+  return `<nav class="rnav" aria-label="Report">${tab('referrals', '#/reports', 'Referral tracking', 'i-route', 'Where referrals stand', '#146D8D', '#e3eff4')}${tab('surgeons', '#/reports/surgeons', 'Surgical volume', 'i-chart', 'Cases by surgeon and room', '#2f7f36', '#e8f4e9')}${tab('imaging', '#/reports/imaging', 'Imaging referrals', 'i-search', 'Who orders imaging', '#714F39', '#f2ece8')}${tab('clinics', '#/reports/clinics', 'Clinic financials', 'i-home', 'Profit and break-even', '#9a6410', '#fdf1dc')}${tab('billing', '#/reports/billing', 'Provider billing', 'i-list', 'Codes, RVUs and charges', '#44546a', '#e8ecf1')}${tab('downstream', '#/reports/downstream', 'Downstream impact', 'i-arrow-right', 'Where surgeons\' cases come from', '#5b4b8a', '#ece9f5')}${tab('auths', '#/reports/auths', 'Authorizations', 'i-check', 'Orders, approvals and denials', '#2d6a6a', '#e3f1f0')}</nav>`;
 }
 /* Section cards: large buttons that split a long page into named parts. defs = [key, name, icon, one-line description]. */
 function secCur(g, defs) { const v = ui.sec[g]; return defs.some((d) => d[0] === v) ? v : defs[0][0]; }
@@ -6722,7 +7055,7 @@ function analyticsSwitcher(which) { return finSwitcher(which); }
 /* Reports home: the referral tracking report, with the switch to the other two reports. */
 function viewReportsReferrals() {
   return `<div class="page-head">
-      <div><h1>Reports</h1><p class="lead">Referral tracking, surgical volume, imaging referrals, clinic financials and provider billing, with comparisons over time.</p></div>
+      <div><h1>Reports</h1><p class="lead">Referral tracking, surgical volume, imaging referrals, clinic financials, provider billing and authorizations, with comparisons over time.</p></div>
       <div class="actions no-print">${analyticsSwitcher('referrals')}<button class="btn" data-act="export-rep-csv">${ico('i-download')}Download spreadsheet</button><a class="btn" href="#/referrals">${ico('i-route')}Tracking list</a></div>
     </div>` + viewReferralReports();
 }
@@ -7361,6 +7694,8 @@ const actions = {
   'import-phys-csv': () => $('#csv-input').click(),
   'import-volumes': () => $('#volumes-input').click(),
   'import-imaging': () => $('#imaging-input').click(),
+  'au-all': () => { ui.au.showAll = !ui.au.showAll; rerender(); },
+  'au-allpay': () => { ui.au.allPay = !ui.au.allPay; rerender(); },
   'export-imaging': () => exportImaging(),
   'import-fin': () => $('#fin-input').click(),
   'export-fin': () => exportFinancials(),
@@ -7655,6 +7990,8 @@ document.addEventListener('change', (e) => {
     case 'rep-compare': ui.rep.compare = t.value; rerender(); break;
 
     case 'im-period': ui.im.period = t.value; rerender(); break;
+    case 'au-month': ui.au.month = t.value; rerender(); break;
+    case 'au-fam': ui.au.fam = t.value; ui.au.showAll = false; rerender(); break;
 
     case 'tidy-field': ui.tidy.field = t.value; ui.tidy.from = ''; ui.tidy.into = ''; rerender(); break;
     case 'tidy-from': ui.tidy.from = t.value; break;
