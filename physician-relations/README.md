@@ -54,6 +54,11 @@ follow-up date. Follow-ups roll into a queue (overdue / due this week / just min
   progress with an "Outside NWSH" tag, and it is left out of the At risk tab, the Home and physician counts and the
   morning email. "Outside" comes from the Destination column of the Meditech worklist, or from a step entered by
   hand that is sent to "Outside provider". If a later step brings the patient back to NWSH, the normal rule applies.
+- A referral is **closed as seen** when the provider it was sent to later refers the same patient onward (a later
+  date, same MRN, sent by that provider or by someone at the clinic it was sent to). Meditech rarely updates the
+  first line, so it would otherwise sit as "no movement". The date seen is the date of the onward referral. It
+  shows "Complete" with a "Referred onward" tag and a link to the onward referral; Reopen undoes it for good.
+  The check runs when the records load and after each worklist import (`closeOnwardReferrals` in `index.html`).
 - "Patient didn't follow through" records a drop-out with a reason; "Close — care complete" ends a journey.
 - Reports: in progress / at risk / completed / dropped out, average days until seen and until results, and a
   by-destination table (who receives referrals and how fast they move). Spreadsheet download of every step.

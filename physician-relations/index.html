@@ -1298,6 +1298,50 @@ function refsByPhysician() {
 /* A Meditech line whose only news is "No Auth Needed" / "Approved" with no order status is an authorization
    record for a booked case, not a referral waiting on somebody; it is not flagged until its date passes. */
 function legIsAuthOnly(l) { return !!(l.meditech && !l.meditech.orderStatus && /^(no auth needed|approved)$/i.test(l.meditech.authStatus || '') && legStage(l) === 'sent'); }
+/* ---------- Referred onward ----------
+   When the provider or clinic a patient was sent to later writes that same patient a referral of their own, the
+   patient evidently got there. Meditech rarely updates the first line, so it would sit as "no movement" for good.
+   The first referral is marked as seen on the date of the onward one and closed. Evidence that counts: a later
+   referral (a later date, not the same day) for the same MRN whose sender is the person the first one was sent to,
+   or who works at the location it was sent to. A second referral from the original sender is not evidence. */
+const refNorm = (x) => String(x || '').toLowerCase().replace(/^dr\.?\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const REF_NOBODY = new Set(['', 'not recorded', 'not listed in meditech', 'other referral', 'unknown', 'outside provider']);
+const refMrnKey = (mrn) => String(mrn || '').trim().toLowerCase().replace(/^0+/, '');
+function legSender(l) { const f = l.from || {}; return f.physicianId ? 'p:' + f.physicianId : 'n:' + refNorm(f.label); }
+function legPartyKeys(l, side) {
+  const who = l[side] || {}, m = l.meditech || {}, keys = new Set();
+  if (who.physicianId) keys.add('p:' + who.physicianId);
+  const own = side === 'to' ? new Set([refNorm((l.from || {}).label), refNorm(m.fromLoc)]) : new Set();   // a referral inside one clinic proves nothing by location
+  [who.label, side === 'to' ? m.toLoc : m.fromLoc].forEach((x) => { const k = refNorm(x); if (!REF_NOBODY.has(k) && !own.has(k)) keys.add('n:' + k); });
+  return keys;
+}
+function refOnward(a, byMrn) {
+  if (a.status !== 'active' || a.noOnward || !a.legs || !a.legs.length) return null;
+  const l = currentLeg(a); if (!l || l.lost || !l.sentDate) return null;
+  const to = legPartyKeys(l, 'to'); if (!to.size) return null;
+  const sender = legSender(l); let best = null;
+  for (const b of byMrn.get(refMrnKey(a.mrn)) || []) {
+    if (b === a) continue; const f = b.legs && b.legs[0]; if (!f || !f.sentDate || f.sentDate <= l.sentDate) continue;
+    if (legSender(f) === sender) continue;
+    if (![...legPartyKeys(f, 'from')].some((k) => to.has(k))) continue;
+    if (!best || f.sentDate < best.legs[0].sentDate) best = b;
+  }
+  return best;
+}
+/* Closes every open referral that has been referred onward. Returns how many. Runs when the records load and after a worklist import. */
+function closeOnwardReferrals() {
+  const byMrn = new Map(); db.referrals.forEach((r) => { const k = refMrnKey(r.mrn); if (!k) return; if (!byMrn.has(k)) byMrn.set(k, []); byMrn.get(k).push(r); });
+  let n = 0;
+  db.referrals.forEach((a) => {
+    const b = refOnward(a, byMrn); if (!b) return;
+    const l = currentLeg(a), f = b.legs[0], d = f.sentDate;
+    if (!l.completedDate) l.completedDate = d;
+    (l.log = l.log || []).push({ date: d, by: 'Meditech', text: `Seen: ${f.from.label} referred this patient on to ${f.to.label}` });
+    Object.assign(a, { status: 'complete', closedAt: d + 'T12:00:00.000Z', closedBy: 'Meditech (referred onward)', onward: b.id, updatedAt: nowISO(), updatedBy: 'Meditech' }); n++;
+  });
+  if (n) refGen++;
+  return n;
+}
 /* A referral sent outside NWSH cannot be chased from here: there is nobody on this team's side to call, and Meditech
    rarely hears back. It stays in progress, tagged "Outside NWSH", and is never flagged at risk. A Meditech line says
    Inside or Outside in its Destination column; a step added by hand counts when it is sent to "Outside provider". */
@@ -1319,7 +1363,7 @@ function refRiskReasonCalc(r) {
 function refStatus(r) { const c = refCalc(r); if (c.status === undefined) c.status = r.status === 'lost' ? 'lost' : r.status === 'complete' ? 'complete' : refRiskReason(r) ? 'risk' : 'active'; return c.status; }
 function refBadge(r) {
   const s = refStatus(r);
-  return s === 'lost' ? '<span class="badge b-over">Dropped out</span>' : s === 'complete' ? '<span class="badge b-done">Complete</span>'
+  return s === 'lost' ? '<span class="badge b-over">Dropped out</span>' : s === 'complete' ? '<span class="badge b-done">Complete</span>' + (r.onward ? ' <span class="tag" title="Closed automatically: the provider this patient was sent to has since referred them onward.">Referred onward</span>' : '')
     : s === 'risk' ? `<span class="badge b-soon">At risk · ${refWaiting(r)} days</span>` : '<span class="badge b-c">In progress</span>' + (refIsOutside(r) ? ' <span class="tag" title="Sent outside NWSH. It is not flagged at risk, because there is no way to follow up on it from here.">Outside NWSH</span>' : '');
 }
 function legStatusText(l) {
@@ -2857,7 +2901,8 @@ function repairMeditechData() {
     }
   } catch (e) { console.error('volumes repair', e); }
   try { (db.charges || []).forEach((r) => { if (r.id === 'meta' || r.kind) return; if (chgIsFac(r)) { if (r.att && (!r.attPhysicianId || !getPhys(r.attPhysicianId))) { const ap = chgAttPhysician(r.att); if (ap && ap.id !== r.attPhysicianId) { r.attPhysicianId = ap.id; fixed++; } } return; } if (!r.physicianId || !getPhys(r.physicianId)) { const p = chgMatchPhysician(r.provider); if (p && p.id !== r.physicianId) { r.physicianId = p.id; fixed++; } } }); } catch (e) { console.error('charges repair', e); }
-  if (drop.size || fixed) { saveDB(); if (drop.size) toast(`${drop.size} duplicate Meditech referral${drop.size === 1 ? '' : 's'} merged`); }
+  let onward = 0; try { onward = closeOnwardReferrals(); } catch (e) { console.error('onward', e); }
+  if (drop.size || fixed || onward) { saveDB(); if (drop.size) toast(`${drop.size} duplicate Meditech referral${drop.size === 1 ? '' : 's'} merged`); if (onward) toast(`${onward} referral${onward === 1 ? '' : 's'} marked as seen: the provider the patient was sent to has since referred them onward`); }
 }
 function planMeditechImport(parsed) {
   const plan = { news: [], updates: [], unchanged: 0, older: 0, matched: 0, mentions: 0, trackingDate: parsed.trackingDate, warnings: parsed.warnings || [] };
@@ -2939,7 +2984,7 @@ async function importMeditech(file) {
     <p class="help" style="margin-top:12px">Patients are stored by MRN and initials only. Dates and checkpoints you have entered by hand are never overwritten; Meditech only fills in what is blank and records status changes.</p>`;
   if (!(n + u + d)) saveDB();
   const label = n + u ? `Import ${n + u} referral${n + u === 1 ? '' : 's'}${d ? ` and merge ${d}` : ''}` : d ? `Merge ${d} duplicate${d === 1 ? '' : 's'}` : 'Nothing to import';
-  openModal({ title: 'Import from Meditech', body, narrow: true, submitLabel: label, onSubmit: n + u + d ? () => { applyMeditechImport(plan); saveDB(); toast(`${n} added, ${u} updated${d ? `, ${d} duplicates merged` : ''}`); rerender(); return true; } : null });
+  openModal({ title: 'Import from Meditech', body, narrow: true, submitLabel: label, onSubmit: n + u + d ? () => { applyMeditechImport(plan); const o = closeOnwardReferrals(); saveDB(); toast(`${n} added, ${u} updated${d ? `, ${d} duplicates merged` : ''}${o ? `, ${o} marked as seen (referred onward)` : ''}`); rerender(); return true; } : null });
 }
 
 const REF_QUICK = {
@@ -3406,6 +3451,7 @@ function viewReferral(r) {
         </div>
       </div>
       ${risk ? `<div class="notice" style="margin-top:14px">${ico('i-alert')}<div><b>Needs attention:</b> ${esc(risk)}. Call the patient or the receiving office, then record what happened below.</div></div>` : ''}
+      ${r.status === 'complete' && r.onward ? (() => { const b = getRef(r.onward), f = b && b.legs[0]; return `<div class="notice info" style="margin-top:14px">${ico('i-info')}<div><b>Closed automatically as seen.</b> ${f ? `${esc(f.from.label)} referred this patient on to ${esc(f.to.label)} on ${fmtDate(f.sentDate)}, so the patient reached them. <a href="#/referral/${b.id}">Open that referral</a>.` : 'The provider this patient was sent to has since referred them onward.'} The date seen is the date of the onward referral, the latest it can have been. Reopen if this is wrong; it will not be closed this way again.</div></div>`; })() : ''}
       ${r.status === 'lost' ? `<div class="notice" style="margin-top:14px">${ico('i-alert')}<div><b>Dropped out</b> ${fmtDate(r.closedAt)}${r.lostReason ? ` — ${esc(r.lostReason)}` : ''}. Reopen if the patient comes back.</div></div>` : ''}
       ${r.notes ? `<p style="margin:14px 0 0;white-space:pre-wrap">${esc(r.notes)}</p>` : ''}
     </section>
@@ -7146,7 +7192,7 @@ const actions = {
   } }); },
   'delete-referral': (el) => { const r = getRef(el.dataset.id); confirmBox(`Permanently delete the referral record for patient <b>${esc(r.mrn)}</b>?`, () => { db.referrals = db.referrals.filter((x) => x.id !== r.id); saveDB(); toast('Deleted'); location.hash = '#/referrals'; }, 'Delete permanently', true); },
   'close-referral': (el) => { const r = getRef(el.dataset.id); confirmBox(`Close this referral for patient <b>${esc(r.mrn)}</b> as complete? Use this once the patient has finished all steps.`, () => { r.status = 'complete'; r.closedAt = nowISO(); r.closedBy = session.name; saveDB(); toast('Marked complete'); rerender(); }, 'Yes, care is complete'); },
-  'reopen-referral': (el) => { const r = getRef(el.dataset.id); r.status = 'active'; r.closedAt = ''; r.lostReason = ''; const l = currentLeg(r); if (l && l.lost) { l.lost = false; l.lostDate = ''; l.lostReason = ''; (l.log = l.log || []).push({ date: todayISO(), by: session.name, text: 'Reopened' }); } saveDB(); toast('Reopened'); rerender(); },
+  'reopen-referral': (el) => { const r = getRef(el.dataset.id); if (r.onward) { r.noOnward = true; delete r.onward; const cl = currentLeg(r); if (cl) { cl.completedDate = ''; (cl.log = cl.log || []).push({ date: todayISO(), by: session.name, text: 'Reopened: not seen after all' }); } } r.status = 'active'; r.closedAt = ''; r.lostReason = ''; const l = currentLeg(r); if (l && l.lost) { l.lost = false; l.lostDate = ''; l.lostReason = ''; (l.log = l.log || []).push({ date: todayISO(), by: session.name, text: 'Reopened' }); } saveDB(); toast('Reopened'); rerender(); },
   'add-leg': (el) => { const r = getRef(el.dataset.id); openModal({ title: 'Add the next step', body: legFormHTML(r, null), submitLabel: 'Add step', onSubmit: () => {
     const f = $('#leg-form'); if (!f.reportValidity()) return false; const fd = new FormData(f); const from = readParty(fd, 'from'), to = readParty(fd, 'to');
     if (!from || !to) { toast('Please choose who sent it and who receives it.', 'err'); return false; }
@@ -7417,7 +7463,7 @@ const TIPS = [
   [/^average charge per case/i, 'Average charge per case', 'Gross charges ÷ cases for the weeks shown.'],
   [/^imaging exams/i, 'Imaging exams', 'One imaging order line in Meditech, dated by service date. Cancelled orders are left out.'],
   [/^orders in/i, 'Orders in the imaging report', 'Imaging orders under this provider in the imaging export. It covers a longer span than the charges, so it is larger than the exams billed.'],
-  [/^referrals in progress/i, 'Referrals in progress', 'Referrals that are not yet completed or dropped. "At risk" means one has waited longer than the limits set in Settings, Alerts. Referrals sent outside NWSH are never counted as at risk.'],
+  [/^referrals in progress/i, 'Referrals in progress', 'Referrals that are not yet completed or dropped. "At risk" means one has waited longer than the limits set in Settings, Alerts. Referrals sent outside NWSH are never counted as at risk. A referral is closed as seen when the provider it was sent to later refers the same patient onward.'],
   [/^(referring to nwsh)/i, 'Referring to NWSH', 'Physicians in the list with encounters at NWSH this year, from the surgeon scorecard.'],
   [/^(overdue follow-ups)/i, 'Overdue follow-ups', 'Logged contacts whose follow-up date has passed and that are not marked done.'],
   [/^share$/i, 'Share', 'This row as a percentage of the table\'s total.'],
