@@ -63,7 +63,7 @@ follow-up date. Follow-ups roll into a queue (overdue / due this week / just min
   is never flagged At risk: the receiving department has booked the patient. The worklist usually never reports
   the visit afterwards, so once N days pass with nothing further (Settings → Alerts, default 30, 0 turns it off)
   the referral is closed as **presumed seen**, dated at the last date Meditech reported, with a "Presumed seen"
-  tag. Nobody confirmed the visit. Reopen keeps it open for good, and a later worklist that reports a real
+  tag. Nobody confirmed the visit, so these are left out of the days-until-seen averages. Reopen keeps it open for good, and a later worklist that reports a real
   outcome (cancelled, complete) replaces the presumption. Old worklists never need re-running for this
   (`closePresumedSeen` in `index.html`; it runs when the records load and after each import).
 - Meditech statuses starting "Declined", "Cancelled", "Denied" or "Expired" close a referral as dropped out, and
