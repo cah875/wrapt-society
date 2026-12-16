@@ -846,6 +846,7 @@ function emptyDB() {
       departments: DEFAULT_DEPARTMENTS.slice(),
       accountTypes: DEFAULT_ACCOUNT_TYPES.slice(),
       riskDays: 14,
+      seenDays: 30,
       idleMinutes: 240,
     },
     clinics: [],
@@ -864,6 +865,7 @@ function normalizeDB(d) {
   const base = emptyDB();
   d.settings = Object.assign(base.settings, d.settings || {});
   d.settings.riskDays = Math.max(1, num(d.settings.riskDays) || 14);
+  d.settings.seenDays = d.settings.seenDays === undefined || d.settings.seenDays === null || d.settings.seenDays === '' ? 30 : Math.min(365, Math.max(0, Math.round(num(d.settings.seenDays))));
   d.settings.idleMinutes = Math.min(1440, Math.max(15, num(d.settings.idleMinutes) || 240));
   d.physicians = d.physicians || [];
   d.contacts = d.contacts || [];
@@ -1283,6 +1285,11 @@ const getRef = (id) => db.referrals.find((r) => r.id === id);
 function legStage(l) { return l.lost ? 'lost' : l.resultedDate ? 'resulted' : l.completedDate ? 'completed' : l.scheduledDate ? 'scheduled' : 'sent'; }
 function legLastDate(l) { return [l.sentDate, l.scheduledDate, l.completedDate, l.resultedDate, l.lostDate, l.meditech && l.meditech.statusDate].filter(Boolean).sort().pop() || todayISO(); }
 function currentLeg(r) { return r.legs[r.legs.length - 1]; }
+/* Meditech says the receiving department has booked the patient ("Scheduled Referral", "Scheduled Ins/Auth Verified").
+   The worklist usually gives no appointment date and rarely updates the line again, even once the patient has been seen. */
+function legMtScheduled(l) { return !!(l && l.meditech && !l.lost && !l.completedDate && !l.resultedDate && /^scheduled/i.test(l.meditech.authStatus || '')); }
+function legStageShown(l) { const s = legStage(l); return s === 'sent' && legMtScheduled(l) ? 'scheduled' : s; }
+function legSchedText(l) { return l.scheduledDate ? `Scheduled for ${fmtDate(l.scheduledDate)}` : `Scheduled in Meditech${l.meditech && l.meditech.statusDate ? ' as of ' + fmtDate(l.meditech.statusDate) : ''}, no appointment date given`; }
 /* Status, waiting time and age are asked for many times per screen. They are worked out once per
    referral per render; refGen moves on whenever the records change or the screen is redrawn. */
 let refGen = 0; const refMemo = new WeakMap();
@@ -1316,7 +1323,7 @@ function legPartyKeys(l, side) {
   return keys;
 }
 function refOnward(a, byMrn) {
-  if (a.status !== 'active' || a.noOnward || !a.legs || !a.legs.length) return null;
+  if (a.status !== 'active' || a.noOnward || a.noAuto || !a.legs || !a.legs.length) return null;
   const l = currentLeg(a); if (!l || l.lost || !l.sentDate) return null;
   const to = legPartyKeys(l, 'to'); if (!to.size) return null;
   const sender = legSender(l); let best = null;
@@ -1342,10 +1349,44 @@ function closeOnwardReferrals() {
   if (n) refGen++;
   return n;
 }
+/* ---------- Presumed seen ----------
+   A referral Meditech shows as scheduled, with no further word for the number of days set in Settings, Alerts
+   (30 unless changed; 0 switches this off), is closed as complete and tagged "Presumed seen". The date used is the
+   latest date known for it: its appointment date if Meditech gave one, otherwise the date of the scheduled status.
+   A later worklist that says cancelled, denied or completed replaces the presumption with the real outcome. */
+function closePresumedSeen() {
+  const days = num(db.settings.seenDays); if (!days) return 0;
+  const today = todayISO(); let n = 0;
+  db.referrals.forEach((r) => {
+    if (r.status !== 'active' || r.noAuto || !r.legs || !r.legs.length) return;
+    const l = currentLeg(r); if (!legMtScheduled(l)) return;
+    const base = [l.sentDate, l.scheduledDate, l.meditech.statusDate].filter(Boolean).sort().pop(); if (!base || daysBetween(base, today) < days) return;
+    l.completedDate = base;
+    (l.log = l.log || []).push({ date: base, by: 'Meditech', text: `Presumed seen: Meditech showed "${l.meditech.authStatus}" and nothing further for ${days} days` });
+    Object.assign(r, { status: 'complete', closedAt: base + 'T12:00:00.000Z', closedBy: 'Meditech (scheduled, presumed seen)', presumed: true, updatedAt: nowISO(), updatedBy: 'Meditech' }); n++;
+  });
+  if (n) refGen++;
+  return n;
+}
+/* Meditech statuses the first importer did not recognise as final ("Declined by Patient", "Complete Referral",
+   "Cancelled Referral"): referrals already stored with one of them are closed the way an import would close them now. */
+function closeByStoredStatus() {
+  let n = 0;
+  db.referrals.forEach((r) => {
+    if (r.status !== 'active' || r.noAuto || r.source !== 'meditech' || !r.legs || r.legs.length !== 1) return;
+    const l = r.legs[0], m = l.meditech; if (!m || l.lost) return;
+    const a = (m.authStatus || '').toLowerCase(); if (['complete', 'closed', 'cancelled', 'denied', 'expired'].includes(a) || !/^(declined|complete|closed|cancel|denied|expired)/.test(a)) return;
+    const out = meditechOutcome(m), d = m.statusDate || l.sentDate;
+    if (out.kind === 'complete') { if (!l.completedDate) l.completedDate = d; Object.assign(r, { status: 'complete', closedAt: d + 'T12:00:00.000Z', closedBy: 'Meditech' }); n++; }
+    else if (out.kind === 'lost') { Object.assign(l, { lost: true, lostDate: d, lostReason: out.reason }); Object.assign(r, { status: 'lost', closedAt: d + 'T12:00:00.000Z', closedBy: 'Meditech', lostReason: out.reason }); n++; }
+  });
+  if (n) refGen++;
+  return n;
+}
 /* A referral sent outside NWSH cannot be chased from here: there is nobody on this team's side to call, and Meditech
    rarely hears back. It stays in progress, tagged "Outside NWSH", and is never flagged at risk. A Meditech line says
    Inside or Outside in its Destination column; a step added by hand counts when it is sent to "Outside provider". */
-function legIsOutside(l) { return !!l && (l.meditech ? l.meditech.destination === 'Outside' : /^outside\b/i.test(String((l.to && l.to.label) || ''))); }
+function legIsOutside(l) { return !!l && (l.meditech ? l.meditech.destination === 'Outside' || /^referral outside/i.test(l.meditech.authStatus || '') : /^outside\b/i.test(String((l.to && l.to.label) || ''))); }
 function refIsOutside(r) { return legIsOutside(currentLeg(r)); }
 function refRiskReason(r) {
   const c = refCalc(r); if (c.risk === undefined) c.risk = refRiskReasonCalc(r); return c.risk;
@@ -1354,6 +1395,7 @@ function refRiskReasonCalc(r) {
   if (r.status !== 'active') return '';
   const l = currentLeg(r); if (!l) return '';
   if (legIsOutside(l)) return '';
+  if (legMtScheduled(l)) return '';   // booked by the receiving department; closePresumedSeen() closes it later
   if (l.scheduledDate && !l.completedDate && daysBetween(l.scheduledDate, todayISO()) > 2) return `Appointment ${fmtDate(l.scheduledDate)} passed, not marked as seen`;
   if (legIsAuthOnly(l)) return '';
   const w = refWaiting(r);
@@ -1363,7 +1405,7 @@ function refRiskReasonCalc(r) {
 function refStatus(r) { const c = refCalc(r); if (c.status === undefined) c.status = r.status === 'lost' ? 'lost' : r.status === 'complete' ? 'complete' : refRiskReason(r) ? 'risk' : 'active'; return c.status; }
 function refBadge(r) {
   const s = refStatus(r);
-  return s === 'lost' ? '<span class="badge b-over">Dropped out</span>' : s === 'complete' ? '<span class="badge b-done">Complete</span>' + (r.onward ? ' <span class="tag" title="Closed automatically: the provider this patient was sent to has since referred them onward.">Referred onward</span>' : '')
+  return s === 'lost' ? '<span class="badge b-over">Dropped out</span>' : s === 'complete' ? '<span class="badge b-done">Complete</span>' + (r.onward ? ' <span class="tag" title="Closed automatically: the provider this patient was sent to has since referred them onward.">Referred onward</span>' : r.presumed ? ' <span class="tag" title="Closed automatically: Meditech showed it as scheduled and sent nothing further. Nobody confirmed the visit.">Presumed seen</span>' : '')
     : s === 'risk' ? `<span class="badge b-soon">At risk · ${refWaiting(r)} days</span>` : '<span class="badge b-c">In progress</span>' + (refIsOutside(r) ? ' <span class="tag" title="Sent outside NWSH. It is not flagged at risk, because there is no way to follow up on it from here.">Outside NWSH</span>' : '');
 }
 function legStatusText(l) {
@@ -1371,8 +1413,8 @@ function legStatusText(l) {
     case 'lost': return 'Dropped out' + (l.lostReason ? ` — ${l.lostReason}` : '');
     case 'resulted': return `Results received ${fmtDate(l.resultedDate)}`;
     case 'completed': return `Seen / done ${fmtDate(l.completedDate)} — waiting for results`;
-    case 'scheduled': return `Scheduled for ${fmtDate(l.scheduledDate)}`;
-    default: return legIsAuthOnly(l) ? `Authorization ${l.meditech.authStatus === 'Approved' ? 'approved' : 'not needed'} ${fmtDate(l.meditech.statusDate || l.sentDate)} — case booked in Meditech` : `Sent ${fmtDate(l.sentDate)} — waiting to be scheduled`;
+    case 'scheduled': return legSchedText(l);
+    default: return legMtScheduled(l) ? legSchedText(l) : legIsAuthOnly(l) ? `Authorization ${l.meditech.authStatus === 'Approved' ? 'approved' : 'not needed'} ${fmtDate(l.meditech.statusDate || l.sentDate)} — case booked in Meditech` : `Sent ${fmtDate(l.sentDate)} — waiting to be scheduled`;
   }
 }
 function legNextCheckpoint(l) { return l.lost ? null : CHECKPOINTS.slice(1).find((c) => !l[c.key]) || null; }
@@ -2655,8 +2697,8 @@ function legStatusShort(l) {
     case 'lost': return 'Dropped out';
     case 'resulted': return `Results back ${fmtDate(l.resultedDate)}`;
     case 'completed': return `Seen / done ${fmtDate(l.completedDate)}`;
-    case 'scheduled': return `Scheduled for ${fmtDate(l.scheduledDate)}`;
-    default: return legIsAuthOnly(l) ? 'Authorization cleared, case booked' : `Sent ${fmtDate(l.sentDate)}, not yet scheduled`;
+    case 'scheduled': return legSchedText(l);
+    default: return legMtScheduled(l) ? legSchedText(l) : legIsAuthOnly(l) ? 'Authorization cleared, case booked' : `Sent ${fmtDate(l.sentDate)}, not yet scheduled`;
   }
 }
 const REF_SORT_DEFAULT_DIR = { attention: 1, patient: 1, cat: 1, step: 1, status: 1, ordered: -1, age: -1, waiting: -1, completed: -1, owner: 1, dest: 1 };
@@ -2809,10 +2851,11 @@ function parseMeditechWorklist(raw) {
 /* Groups what Meditech says into what the tracker shows. */
 function meditechOutcome(row) {
   const a = (row.authStatus || '').toLowerCase(), o = (row.orderStatus || '').toLowerCase();
-  if (o === 'cancelled' || a === 'cancelled') return { kind: 'lost', reason: 'Cancelled in Meditech' };
-  if (a === 'denied') return { kind: 'lost', reason: 'Authorization denied' };
-  if (a === 'expired') return { kind: 'lost', reason: 'Referral expired' };
-  if (o === 'completed' || a === 'complete' || a === 'closed') return { kind: 'complete' };
+  if (o === 'cancelled' || a.startsWith('cancel')) return { kind: 'lost', reason: 'Cancelled in Meditech' };
+  if (a.startsWith('denied')) return { kind: 'lost', reason: 'Authorization denied' };
+  if (a.startsWith('expired')) return { kind: 'lost', reason: 'Referral expired' };
+  if (a.startsWith('declined')) return { kind: 'lost', reason: 'Declined by the patient' };
+  if (o === 'completed' || a.startsWith('complete') || a.startsWith('closed')) return { kind: 'complete' };
   if (a.startsWith('scheduled')) return { kind: 'scheduled' };
   return { kind: 'open' };
 }
@@ -2901,8 +2944,11 @@ function repairMeditechData() {
     }
   } catch (e) { console.error('volumes repair', e); }
   try { (db.charges || []).forEach((r) => { if (r.id === 'meta' || r.kind) return; if (chgIsFac(r)) { if (r.att && (!r.attPhysicianId || !getPhys(r.attPhysicianId))) { const ap = chgAttPhysician(r.att); if (ap && ap.id !== r.attPhysicianId) { r.attPhysicianId = ap.id; fixed++; } } return; } if (!r.physicianId || !getPhys(r.physicianId)) { const p = chgMatchPhysician(r.provider); if (p && p.id !== r.physicianId) { r.physicianId = p.id; fixed++; } } }); } catch (e) { console.error('charges repair', e); }
-  let onward = 0; try { onward = closeOnwardReferrals(); } catch (e) { console.error('onward', e); }
-  if (drop.size || fixed || onward) { saveDB(); if (drop.size) toast(`${drop.size} duplicate Meditech referral${drop.size === 1 ? '' : 's'} merged`); if (onward) toast(`${onward} referral${onward === 1 ? '' : 's'} marked as seen: the provider the patient was sent to has since referred them onward`); }
+  let onward = 0, seen = 0, byStatus = 0;
+  try { byStatus = closeByStoredStatus(); onward = closeOnwardReferrals(); seen = closePresumedSeen(); } catch (e) { console.error('auto-close', e); }
+  if (seen) toast(`${seen} referral${seen === 1 ? '' : 's'} closed as presumed seen: Meditech showed them as scheduled and sent nothing further`);
+  if (byStatus) toast(`${byStatus} referral${byStatus === 1 ? '' : 's'} closed from the Meditech status already on file`);
+  if (drop.size || fixed || onward || seen || byStatus) { saveDB(); if (drop.size) toast(`${drop.size} duplicate Meditech referral${drop.size === 1 ? '' : 's'} merged`); if (onward) toast(`${onward} referral${onward === 1 ? '' : 's'} marked as seen: the provider the patient was sent to has since referred them onward`); }
 }
 function planMeditechImport(parsed) {
   const plan = { news: [], updates: [], unchanged: 0, older: 0, matched: 0, mentions: 0, trackingDate: parsed.trackingDate, warnings: parsed.warnings || [] };
@@ -2936,7 +2982,8 @@ function applyMeditechImport(plan) {
   for (const { row, leg, existing } of plan.updates) {
     const out = meditechOutcome(row), l = existing.legs[0];
     l.meditech = leg.meditech; (l.log = l.log || []).push({ date: row.statusDate || todayISO(), by: 'Meditech', text: `Meditech status: ${row.authStatus}${row.orderStatus ? ' · order ' + row.orderStatus : ''}` });
-    if (existing.status === 'active' && existing.legs.length === 1) {
+    if ((existing.status === 'active' || existing.presumed) && existing.legs.length === 1) {
+      if (existing.presumed && (out.kind === 'complete' || out.kind === 'lost')) { l.completedDate = ''; delete existing.presumed; }
       if (out.kind === 'complete') { if (!l.completedDate) l.completedDate = row.statusDate || todayISO(); existing.status = 'complete'; existing.closedAt = (row.statusDate || todayISO()) + 'T12:00:00.000Z'; existing.closedBy = 'Meditech'; }
       if (out.kind === 'lost') { Object.assign(l, { lost: true, lostDate: row.statusDate || todayISO(), lostReason: out.reason }); existing.status = 'lost'; existing.closedAt = (row.statusDate || todayISO()) + 'T12:00:00.000Z'; existing.closedBy = 'Meditech'; existing.lostReason = out.reason; }
     }
@@ -2984,7 +3031,7 @@ async function importMeditech(file) {
     <p class="help" style="margin-top:12px">Patients are stored by MRN and initials only. Dates and checkpoints you have entered by hand are never overwritten; Meditech only fills in what is blank and records status changes.</p>`;
   if (!(n + u + d)) saveDB();
   const label = n + u ? `Import ${n + u} referral${n + u === 1 ? '' : 's'}${d ? ` and merge ${d}` : ''}` : d ? `Merge ${d} duplicate${d === 1 ? '' : 's'}` : 'Nothing to import';
-  openModal({ title: 'Import from Meditech', body, narrow: true, submitLabel: label, onSubmit: n + u + d ? () => { applyMeditechImport(plan); const o = closeOnwardReferrals(); saveDB(); toast(`${n} added, ${u} updated${d ? `, ${d} duplicates merged` : ''}${o ? `, ${o} marked as seen (referred onward)` : ''}`); rerender(); return true; } : null });
+  openModal({ title: 'Import from Meditech', body, narrow: true, submitLabel: label, onSubmit: n + u + d ? () => { applyMeditechImport(plan); const o = closeOnwardReferrals(), ps = closePresumedSeen(); saveDB(); toast(`${n} added, ${u} updated${d ? `, ${d} duplicates merged` : ''}${o ? `, ${o} marked as seen (referred onward)` : ''}${ps ? `, ${ps} closed as presumed seen` : ''}`); rerender(); return true; } : null });
 }
 
 const REF_QUICK = {
@@ -3452,6 +3499,7 @@ function viewReferral(r) {
       </div>
       ${risk ? `<div class="notice" style="margin-top:14px">${ico('i-alert')}<div><b>Needs attention:</b> ${esc(risk)}. Call the patient or the receiving office, then record what happened below.</div></div>` : ''}
       ${r.status === 'complete' && r.onward ? (() => { const b = getRef(r.onward), f = b && b.legs[0]; return `<div class="notice info" style="margin-top:14px">${ico('i-info')}<div><b>Closed automatically as seen.</b> ${f ? `${esc(f.from.label)} referred this patient on to ${esc(f.to.label)} on ${fmtDate(f.sentDate)}, so the patient reached them. <a href="#/referral/${b.id}">Open that referral</a>.` : 'The provider this patient was sent to has since referred them onward.'} The date seen is the date of the onward referral, the latest it can have been. Reopen if this is wrong; it will not be closed this way again.</div></div>`; })() : ''}
+      ${r.status === 'complete' && r.presumed ? `<div class="notice info" style="margin-top:14px">${ico('i-info')}<div><b>Closed automatically as presumed seen.</b> Meditech showed this referral as scheduled and sent nothing further for ${esc(db.settings.seenDays)} days. Nobody confirmed the visit, and Meditech gave no visit date, so the date shown is the last date it reported. Reopen if the patient was not seen; it will not be closed this way again.</div></div>` : ''}
       ${r.status === 'lost' ? `<div class="notice" style="margin-top:14px">${ico('i-alert')}<div><b>Dropped out</b> ${fmtDate(r.closedAt)}${r.lostReason ? ` — ${esc(r.lostReason)}` : ''}. Reopen if the patient comes back.</div></div>` : ''}
       ${r.notes ? `<p style="margin:14px 0 0;white-space:pre-wrap">${esc(r.notes)}</p>` : ''}
     </section>
@@ -3466,7 +3514,7 @@ function viewReferral(r) {
 }
 
 function legCardHTML(r, l, i, active) {
-  const stage = legStage(l), next = legNextCheckpoint(l);
+  const stage = legStageShown(l), next = legNextCheckpoint(l);
   const idx = l.lost ? -1 : CHECKPOINTS.findIndex((c) => c.key === (stage === 'resulted' ? 'resultedDate' : stage === 'completed' ? 'completedDate' : stage === 'scheduled' ? 'scheduledDate' : 'sentDate'));
   const gap = (a, b) => (l[a] && l[b] ? `${daysBetween(l[a], l[b])}d` : '');
   const canEdit = active && i === r.legs.length - 1;
@@ -3576,6 +3624,8 @@ function viewSettings() {
     ${secPane('set', setDefs, 'alerts', `<section class="card">
         <h2>Referral alerts</h2>
         <label class="field" style="max-width:320px"><span class="field-label">Flag a referral as "at risk" after this many days with no movement</span><input type="number" min="1" max="365" value="${esc(db.settings.riskDays)}" data-change="risk-days"></label>
+        <label class="field" style="max-width:320px;margin-top:14px"><span class="field-label">Close a referral Meditech shows as scheduled after this many days with nothing further (0 = never)</span><input type="number" min="0" max="365" value="${esc(db.settings.seenDays)}" data-change="seen-days"></label>
+        <p class="help" style="max-width:560px;margin:6px 0 0">Meditech marks a referral "Scheduled" when the receiving department books the patient, and usually never updates it again. Such a referral is not flagged; after this many days it is closed as complete with a "Presumed seen" tag. Reopen one and it stays open.</p>
         <p class="help" style="max-width:560px;margin:6px 0 0">Referrals sent outside NWSH are never flagged, because there is no way to follow up on them from here. They stay in progress with an "Outside NWSH" tag; to see them, filter Referrals by Destination.</p>
         ${isAdmin() ? `<h3 style="margin:22px 0 6px">Sign-out timer</h3>
         <label class="field" style="max-width:320px"><span class="field-label">Sign people out after this many minutes without activity</span><input type="number" min="15" max="1440" step="15" value="${esc(db.settings.idleMinutes)}" data-change="idle-minutes"></label>
@@ -7192,7 +7242,7 @@ const actions = {
   } }); },
   'delete-referral': (el) => { const r = getRef(el.dataset.id); confirmBox(`Permanently delete the referral record for patient <b>${esc(r.mrn)}</b>?`, () => { db.referrals = db.referrals.filter((x) => x.id !== r.id); saveDB(); toast('Deleted'); location.hash = '#/referrals'; }, 'Delete permanently', true); },
   'close-referral': (el) => { const r = getRef(el.dataset.id); confirmBox(`Close this referral for patient <b>${esc(r.mrn)}</b> as complete? Use this once the patient has finished all steps.`, () => { r.status = 'complete'; r.closedAt = nowISO(); r.closedBy = session.name; saveDB(); toast('Marked complete'); rerender(); }, 'Yes, care is complete'); },
-  'reopen-referral': (el) => { const r = getRef(el.dataset.id); if (r.onward) { r.noOnward = true; delete r.onward; const cl = currentLeg(r); if (cl) { cl.completedDate = ''; (cl.log = cl.log || []).push({ date: todayISO(), by: session.name, text: 'Reopened: not seen after all' }); } } r.status = 'active'; r.closedAt = ''; r.lostReason = ''; const l = currentLeg(r); if (l && l.lost) { l.lost = false; l.lostDate = ''; l.lostReason = ''; (l.log = l.log || []).push({ date: todayISO(), by: session.name, text: 'Reopened' }); } saveDB(); toast('Reopened'); rerender(); },
+  'reopen-referral': (el) => { const r = getRef(el.dataset.id); if (r.onward || r.presumed) { delete r.onward; delete r.presumed; const cl = currentLeg(r); if (cl) { cl.completedDate = ''; (cl.log = cl.log || []).push({ date: todayISO(), by: session.name, text: 'Reopened: not seen after all' }); } } r.noAuto = true; r.status = 'active'; r.closedAt = ''; r.lostReason = ''; const l = currentLeg(r); if (l && l.lost) { l.lost = false; l.lostDate = ''; l.lostReason = ''; (l.log = l.log || []).push({ date: todayISO(), by: session.name, text: 'Reopened' }); } saveDB(); toast('Reopened'); rerender(); },
   'add-leg': (el) => { const r = getRef(el.dataset.id); openModal({ title: 'Add the next step', body: legFormHTML(r, null), submitLabel: 'Add step', onSubmit: () => {
     const f = $('#leg-form'); if (!f.reportValidity()) return false; const fd = new FormData(f); const from = readParty(fd, 'from'), to = readParty(fd, 'to');
     if (!from || !to) { toast('Please choose who sent it and who receives it.', 'err'); return false; }
@@ -7463,7 +7513,7 @@ const TIPS = [
   [/^average charge per case/i, 'Average charge per case', 'Gross charges ÷ cases for the weeks shown.'],
   [/^imaging exams/i, 'Imaging exams', 'One imaging order line in Meditech, dated by service date. Cancelled orders are left out.'],
   [/^orders in/i, 'Orders in the imaging report', 'Imaging orders under this provider in the imaging export. It covers a longer span than the charges, so it is larger than the exams billed.'],
-  [/^referrals in progress/i, 'Referrals in progress', 'Referrals that are not yet completed or dropped. "At risk" means one has waited longer than the limits set in Settings, Alerts. Referrals sent outside NWSH are never counted as at risk. A referral is closed as seen when the provider it was sent to later refers the same patient onward.'],
+  [/^referrals in progress/i, 'Referrals in progress', 'Referrals that are not yet completed or dropped. "At risk" means one has waited longer than the limits set in Settings, Alerts. Referrals sent outside NWSH are never counted as at risk. A referral is closed as seen when the provider it was sent to later refers the same patient onward. A referral Meditech shows as scheduled is not flagged, and is closed as presumed seen after the number of days set in Settings, Alerts.'],
   [/^(referring to nwsh)/i, 'Referring to NWSH', 'Physicians in the list with encounters at NWSH this year, from the surgeon scorecard.'],
   [/^(overdue follow-ups)/i, 'Overdue follow-ups', 'Logged contacts whose follow-up date has passed and that are not marked done.'],
   [/^share$/i, 'Share', 'This row as a percentage of the table\'s total.'],
@@ -7615,6 +7665,7 @@ document.addEventListener('change', (e) => {
     case 'ds-group': { const v = t.value; if (v === 'all' || !v) { ui.ds.sel = null; ui.ds.label = ''; } else { const G = dsGroups(), hit = (v[0] === 's' ? G.spec : G.practice).find(([k]) => k === v.slice(2)); if (hit) { ui.ds.sel = hit[1].slice(); ui.ds.label = hit[0]; } } rerender(); break; }
     case 'idle-minutes': { const v = Math.min(1440, Math.max(15, Math.round(num(t.value)) || 240)); db.settings.idleMinutes = v; t.value = v; saveDB(); toast('Saved'); rerender(); break; }
     case 'alert-cfg': { const a = db.settings.alerts = Object.assign({}, alertCfg(), db.settings.alerts || {}), k = t.dataset.k, v = Math.round(num(t.value)); a[k] = v >= 1 && v <= +t.max ? v : ALERT_DEFAULTS[k]; t.value = a[k]; saveDB(); toast('Saved'); updateNavCount(); break; }
+    case 'seen-days': { const v = Math.min(365, Math.max(0, Math.round(num(t.value)) || 0)); db.settings.seenDays = v; t.value = v; const ps = closePresumedSeen(); saveDB(); toast(ps ? `Saved. ${ps} referral${ps === 1 ? '' : 's'} closed as presumed seen` : 'Saved'); updateNavCount(); if (ps) rerender(); break; }
     case 'risk-days': { const v = Math.max(1, Math.round(num(t.value)) || 14); db.settings.riskDays = v; t.value = v; saveDB(); toast('Saved'); updateNavCount(); break; }
     case 'team-name': { const v = t.value.trim(); if (v) { db.settings.team[+t.dataset.i] = v; saveDB(); toast('Saved'); } break; }
   }

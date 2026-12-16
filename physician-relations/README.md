@@ -59,6 +59,15 @@ follow-up date. Follow-ups roll into a queue (overdue / due this week / just min
   first line, so it would otherwise sit as "no movement". The date seen is the date of the onward referral. It
   shows "Complete" with a "Referred onward" tag and a link to the onward referral; Reopen undoes it for good.
   The check runs when the records load and after each worklist import (`closeOnwardReferrals` in `index.html`).
+- A referral Meditech shows as **scheduled** (auth status starting "Scheduled") is shown at the Scheduled step and
+  is never flagged At risk: the receiving department has booked the patient. The worklist usually never reports
+  the visit afterwards, so once N days pass with nothing further (Settings → Alerts, default 30, 0 turns it off)
+  the referral is closed as **presumed seen**, dated at the last date Meditech reported, with a "Presumed seen"
+  tag. Nobody confirmed the visit. Reopen keeps it open for good, and a later worklist that reports a real
+  outcome (cancelled, complete) replaces the presumption. Old worklists never need re-running for this
+  (`closePresumedSeen` in `index.html`; it runs when the records load and after each import).
+- Meditech statuses starting "Declined", "Cancelled", "Denied" or "Expired" close a referral as dropped out, and
+  those starting "Complete" or "Closed" close it as complete. Auth status "Referral Outside" counts as outside NWSH.
 - "Patient didn't follow through" records a drop-out with a reason; "Close — care complete" ends a journey.
 - Reports: in progress / at risk / completed / dropped out, average days until seen and until results, and a
   by-destination table (who receives referrals and how fast they move). Spreadsheet download of every step.
