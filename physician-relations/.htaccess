@@ -7,6 +7,8 @@ DirectoryIndex index.html
   RewriteEngine On
   # Always use HTTPS (patient data must never travel unencrypted)
   RewriteCond %{HTTPS} !=on
+  # ...except the folder a certificate authority reads over plain http when it issues or renews the certificate
+  RewriteCond %{REQUEST_URI} !^/\.well-known/
   RewriteCond %{HTTP:X-Forwarded-Proto} !https
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
   # Block direct access to the data folder
